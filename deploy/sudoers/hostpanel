@@ -8,7 +8,7 @@
 #
 # Add new helpers here AND in deploy/scripts/; `make check-sudoers` verifies they match.
 
-Defaults:hostpanel !requiretty, env_reset, !lecture
+Defaults:hostpanel env_reset, !lecture
 Defaults:hostpanel secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 Cmnd_Alias HOSTPANEL_HELPERS = \

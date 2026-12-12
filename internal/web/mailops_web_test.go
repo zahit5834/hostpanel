@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zahit5834/hostpanel/internal/rbl"
 	"github.com/zahit5834/hostpanel/internal/ssl"
@@ -210,7 +211,9 @@ func TestMailOpsWildcardRelocateDryRun(t *testing.T) {
 	}
 	var gz bytes.Buffer
 	gw := gzip.NewWriter(&gz)
-	fmt.Fprintf(gw, testDMARCXML, 1794355200, 1794441599)
+	// relative to now: the report must stay inside the 30-day window whenever the suite runs
+	dayBegin := time.Now().AddDate(0, 0, -2).Truncate(24 * time.Hour).Unix()
+	fmt.Fprintf(gw, testDMARCXML, dayBegin, dayBegin+86399)
 	gw.Close()
 	msg := "From: noreply-dmarc-support@google.com\r\nTo: dmarc@ornek.com\r\nSubject: Report domain: ornek.com\r\nMIME-Version: 1.0\r\n" +
 		"Content-Type: application/gzip; name=\"r.xml.gz\"\r\nContent-Transfer-Encoding: base64\r\n\r\n" +

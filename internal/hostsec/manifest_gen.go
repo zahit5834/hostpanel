@@ -31,7 +31,7 @@ var releaseManifest = Manifest{
 	"scripts/runtimes/dotnet.sh":                  "bd2adf05038b8295e662cb3fffc0e08cf6bf6f0ad3c450c90fed385ac719bac2",
 	"scripts/runtimes/node.sh":                    "78ccfd55e34f4325298bff5c195f5ca50ed579354a55ab19759aefbc7e705384",
 	"scripts/runtimes/php.sh":                     "09670e49ec311ec00656dffe659d0a1c5a1e641e30b48f145d3bfec12a078c95",
-	"sudoers":                                     "634025ce7844f227a77847582d8ad9fbf2539aae741e436a2f2c7664acd40259",
+	"sudoers":                                     "0353ff03277908b2fc7df38f22ca8248a503b2afb2df7f9a32c93b02466ccb0c",
 	"templates/nginx/common.conf.tpl":             "efbfc6e084ea293f19d33b1271b9e435cc680354f2f0e90a15776aa2c48a1035",
 	"templates/nginx/fastcgi.conf.tpl":            "fed25335c83235506d290692ad6401c67ccf6703bc60c41e9da1dd8ba94a6fa7",
 	"templates/nginx/hostpanel-maps.conf":         "772b0917938715ebbba879b3e7d8bb1fe061c5d75a90a3221b18611363a94f5d",
