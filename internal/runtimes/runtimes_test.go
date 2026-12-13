@@ -123,17 +123,40 @@ func TestRemoteParsers(t *testing.T) {
 }
 
 func TestPHPDefinition(t *testing.T) {
-	p, _ := load(t, "PHP 8.3.6 (fpm-fcgi) (built: Jul 14 2025 18:30:55)\nCopyright (c) The PHP Group\n").Get("php")
-	if !p.Def().HasUnit() || p.Def().Type != TypeFastCGI {
+	dir := t.TempDir()
+	osr := filepath.Join(dir, "os-release")
+	defer func(o string) { OSRelease = o }(OSRelease)
+	OSRelease = osr
+	sbin := filepath.Join(dir, "sbin")
+	os.MkdirAll(sbin, 0o755)
+	for _, f := range []string{"php-fpm8.5", "php-fpm8.3", "php-fpm", "php-fpm8.5.bak", "nginx"} {
+		os.WriteFile(filepath.Join(sbin, f), nil, 0o755)
+	}
+	p, _ := load(t, "").Get("php")
+	if !p.Def().HasUnit() || p.Def().Type != TypeFastCGI || p.Def().Versions.ListDir != "/usr/sbin" {
 		t.Fatal("php must be a fastcgi runtime with its own unit")
 	}
+	p.Def().Versions.ListDir = sbin
 	vs, _ := p.InstalledVersions(context.Background())
-	if strings.Join(vs, ",") != "8.3" {
+	if strings.Join(vs, ",") != "8.5,8.3" {
 		t.Fatalf("versions %v", vs)
 	}
-	av, _ := p.AvailableVersions(context.Background())
-	if len(av) != 1 || av[0].Version != "8.3" {
-		t.Fatalf("available %v", av)
+	for rel, want := range map[string]string{
+		"ID=ubuntu\nVERSION_ID=\"24.04\"\n":                  "8.3",
+		"NAME=\"Ubuntu\"\nID=ubuntu\nVERSION_ID=\"26.04\"\n": "8.5",
+		"ID=ubuntu\nVERSION_ID=\"25.10\"\n":                  "",
+		"ID=debian\nVERSION_ID=\"13\"\n":                     "",
+	} {
+		os.WriteFile(osr, []byte(rel), 0o644)
+		got, err := DistroPHP()
+		if got != want || (want == "") != (err != nil) {
+			t.Errorf("%q: %q %v", rel, got, err)
+		}
+	}
+	os.WriteFile(osr, []byte("ID=ubuntu\nVERSION_ID=\"26.04\"\n"), 0o644)
+	av, _ := load(t, "").Get("php")
+	if a, _ := av.AvailableVersions(context.Background()); len(a) != 1 || a[0].Version != "8.5" {
+		t.Fatalf("available %v", a)
 	}
 	f, err := p.ValidateFields(map[string]string{"docroot": "public"})
 	if err != nil || f["index"] != "index.php" || f["maxChildren"] != "5" || f["memoryLimit"] != "256" || f["frontController"] != "evet" {
@@ -144,8 +167,8 @@ func TestPHPDefinition(t *testing.T) {
 			t.Errorf("accepted %v", bad)
 		}
 	}
-	argv, err := p.StartArgs(Vars{Domain: "ornek.com", Version: "8.3", Fields: f})
-	if err != nil || strings.Join(argv, " ") != "/usr/sbin/php-fpm8.3 --nodaemonize --fpm-config=/etc/hostpanel/php/ornek.com.conf" {
+	argv, err := p.StartArgs(Vars{Domain: "ornek.com", Version: "8.5", Fields: f})
+	if err != nil || strings.Join(argv, " ") != "/usr/sbin/php-fpm8.5 --nodaemonize --fpm-config=/etc/hostpanel/php/ornek.com.conf" {
 		t.Fatalf("%v %v", argv, err)
 	}
 	if !ValidInstallVersion("8.3") || !ValidInstallVersion("10.0.14") || ValidInstallVersion("8") || ValidInstallVersion("8.3;x") {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# HostPanel installer — Ubuntu 24.04, amd64/arm64. Safe to run again (idempotent):
+# HostPanel installer — Ubuntu 24.04 / 26.04 LTS, amd64/arm64. Safe to run again (idempotent):
 # existing keys, passwords, config values and data are kept.
 #
 #   curl -fsSL https://raw.githubusercontent.com/zahit5834/hostpanel/main/install.sh | sudo bash -s -- [options]
@@ -154,7 +154,8 @@ check_system() {
   [[ $EUID -eq 0 ]] || fail "root olarak çalıştırın (sudo)"
   local os
   os=$(os_release /etc/os-release)
-  [[ $os == "ubuntu 24.04" ]] || fail "yalnızca Ubuntu 24.04 desteklenir (bulunan: ${os:-?})"
+  [[ $os == "ubuntu 24.04" || $os == "ubuntu 26.04" ]] \
+    || fail "yalnızca Ubuntu 24.04 ve 26.04 LTS desteklenir (bulunan: ${os:-?})"
   case $(dpkg --print-architecture) in
     amd64) ARCH=amd64 ;;
     arm64) ARCH=arm64 ;;
@@ -414,7 +415,11 @@ start_panel() {
   systemctl restart hostpanel
   local i
   for ((i = 0; i < 30; i++)); do
-    [[ $(curl -fsS --max-time 2 "http://${PANEL_UPSTREAM}/healthz" 2>/dev/null) == "ok "* ]] && return 0
+    if declare -F panel_healthz >/dev/null; then
+      [[ $(panel_healthz) == "ok "* ]] && return 0
+    else
+      [[ $(curl -fsS --max-time 2 "http://${PANEL_UPSTREAM}/healthz" 2>/dev/null) == "ok "* ]] && return 0
+    fi
     sleep 1
   done
   journalctl -u hostpanel -n 30 --no-pager >&2 || true
@@ -473,6 +478,11 @@ main() {
   create_dirs
   say "Dosyalar kuruluyor (/opt/hostpanel)"
   install_release "$PKG"
+  # This release serves the panel on a unix socket only nginx can reach
+  # (lib.sh panel_socket_mode); the vhost below is rendered for it.
+  if [[ -n ${PANEL_SOCKET_MARKER:-} ]]; then
+    install -o root -g root -m 0644 /dev/null "$PANEL_SOCKET_MARKER"
+  fi
   master_key
   write_config
   "$HP_OPT/scripts/hp-ssl.sh" setup >/dev/null

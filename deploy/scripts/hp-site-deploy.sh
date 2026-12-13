@@ -36,16 +36,23 @@ case $action in
     for d in "$@"; do validate_reldir "$d"; done
     command -v unzip >/dev/null || die "unzip kurulu değil"
 
+    # Everything below the site directory is created and removed AS THE SITE
+    # USER: the user owns $dir and can swap releases/ (or any entry in it) for
+    # a symlink at any moment, so root must never create, chown or delete a
+    # path there by name. Root only opens the panel's upload (which the site
+    # user cannot read) and streams it in.
     rel="$dir/releases/$release"
-    [[ ! -e $rel ]] || die "sürüm zaten var: ${release}"
-    install -d -o "$user" -g www-data -m 2750 "$rel"
+    [[ ! -e $rel && ! -L $rel ]] || die "sürüm zaten var: ${release}"
+    # No -p: fails on any existing entry. Group/setgid come from releases/.
+    (umask 027 && as_user mkdir -- "$rel") || die "sürüm dizini oluşturulamadı"
     incoming="$dir/releases/.incoming-$release.zip"
-    install -o "$user" -g "$user" -m 0600 "$upload" "$incoming"
-    trap 'rm -f "$incoming"' EXIT
+    trap 'as_user rm -f -- "$incoming"' EXIT
+    as_user rm -f -- "$incoming"
+    (umask 077 && as_user tee -- "$incoming" >/dev/null <"$upload") || die "yükleme kopyalanamadı"
 
     log "zip açılıyor ($(du -h "$upload" | cut -f1))…"
     if ! as_user unzip -q -o "$incoming" -d "$rel"; then
-      rm -rf --one-file-system -- "$rel"
+      as_user rm -rf --one-file-system -- "$rel"
       die "zip açılamadı"
     fi
 
@@ -87,7 +94,7 @@ case $action in
       [[ $r == "$current" || $r == "$PLACEHOLDER" ]] && continue
       n=$((n + 1))
       if ((n > keep)); then
-        rm -rf --one-file-system -- "${dir:?}/releases/$r"
+        as_user rm -rf --one-file-system -- "${dir:?}/releases/$r"
         log "eski sürüm silindi: ${r}"
       fi
     done < <(find "$dir/releases" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | grep -E '^[0-9]{8}-[0-9]{6}$' | sort -r)

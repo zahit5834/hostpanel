@@ -40,6 +40,15 @@ SNAP=$SNAP_ROOT/pre-update
 
 need_docker() { command -v docker >/dev/null || die "Docker kurulu değil"; }
 exists() { docker inspect --type container "$NAME" >/dev/null 2>&1; }
+# tree_count DIR SKIP — entries below DIR (recursive), without the top-level
+# entry named SKIP ("" = none): compares a snapshot with its source.
+tree_count() {
+  if [[ -n $2 ]]; then
+    find "$1" -mindepth 1 -path "$1/$2" -prune -o -print | wc -l
+  else
+    find "$1" -mindepth 1 | wc -l
+  fi
+}
 
 ufw_active() { command -v ufw >/dev/null && [[ $(ufw status 2>/dev/null | head -n1) == "Status: active" ]]; }
 
@@ -149,9 +158,16 @@ snapshot)
   docker stop -t 120 "$NAME" >/dev/null
   log "veri kopyalanıyor ($((need / 1048576)) MB) → $SNAP"
   install -d -m 0700 "$SNAP.tmp"
-  find "$DATA" -mindepth 1 -maxdepth 1 ! -name backup -exec cp -a --reflink=auto {} "$SNAP.tmp/" \;
-  mv "$SNAP.tmp" "$SNAP"
-  log "kopya hazır"
+  # "-exec … +" makes find fail when cp fails ("\;" ignored it), and the copy
+  # must hold as many entries as the source: a partial snapshot would later be
+  # "restored" as if it were complete.
+  if ! find "$DATA" -mindepth 1 -maxdepth 1 ! -name backup -exec cp -a --reflink=auto -t "$SNAP.tmp/" -- {} + ||
+    [[ $(tree_count "$DATA" backup) != "$(tree_count "$SNAP.tmp" "")" ]]; then
+    rm -rf -- "$SNAP.tmp"
+    die "veri kopyalanamadı; güncelleme yapılmadı"
+  fi
+  mv -T -- "$SNAP.tmp" "$SNAP"
+  log "kopya hazır ($(tree_count "$SNAP" "") öğe)"
   ;;
 
 snapshot-restore)
@@ -162,8 +178,12 @@ snapshot-restore)
   [[ -d $DATA && ! -L $DATA ]] || die "veri dizini yok: $DATA"
   failed="$SNAP_ROOT/failed-$(date +%Y%m%d-%H%M%S)"
   install -d -m 0700 "$failed"
-  find "$DATA" -mindepth 1 -maxdepth 1 ! -name backup -exec mv {} "$failed/" \;
-  find "$SNAP" -mindepth 1 -maxdepth 1 -exec cp -a {} "$DATA/" \;
+  find "$DATA" -mindepth 1 -maxdepth 1 ! -name backup -exec mv -t "$failed/" -- {} + ||
+    die "mevcut veri kenara alınamadı (kısmen taşınan: $failed); elle müdahale gerekir"
+  find "$SNAP" -mindepth 1 -maxdepth 1 -exec cp -a -t "$DATA/" -- {} + ||
+    die "kopya geri konamadı; başarısız veri: $failed, kopya: $SNAP (elle müdahale gerekir)"
+  [[ $(tree_count "$DATA" backup) == "$(tree_count "$SNAP" "")" ]] ||
+    die "geri konan veri kopyayla eşleşmiyor; başarısız veri: $failed, kopya: $SNAP"
   log "güncelleme öncesi veri geri kondu (başarısız veri: $failed)"
   ;;
 

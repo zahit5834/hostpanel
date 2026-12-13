@@ -2,11 +2,16 @@ package sites
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"text/template"
 
+	"github.com/zahit5834/hostpanel/internal/exec"
 	"github.com/zahit5834/hostpanel/internal/runtimes"
 )
 
@@ -60,10 +65,11 @@ type NginxData struct {
 	ErrorPage       string // page served for 503 in non-app modes
 	ACMERoot        string
 
-	TLS        *TLSPaths // nil: HTTP only
-	ForceHTTPS bool      // effective only with TLS
-	HSTS       bool      // effective only with TLS
-	ProbeToken string    // answered at /.well-known/hostpanel-probe (SSL pre-check)
+	TLS         *TLSPaths // nil: HTTP only
+	H2Directive bool      // nginx >= 1.25.1: "http2 on;" instead of "listen … http2"
+	ForceHTTPS  bool      // effective only with TLS
+	HSTS        bool      // effective only with TLS
+	ProbeToken  string    // answered at /.well-known/hostpanel-probe (SSL pre-check)
 }
 
 // TLSPaths is the active certificate as nginx sees it.
@@ -97,6 +103,52 @@ func (d NginxData) RedirectScheme() string {
 		return "https"
 	}
 	return "$scheme"
+}
+
+// nginxH2 caches whether this host's nginx has the "http2 on;" directive
+// (1.25.1+; Ubuntu 26.04 ships 1.28, 24.04 ships 1.24). There "listen … ssl
+// http2" still works but warns on every nginx -t. lib.sh nginx_h2_directive
+// decides the same for the configs root writes.
+var nginxH2 struct {
+	once sync.Once
+	on   bool
+}
+
+// NginxH2Directive reports (once per process) whether this host's nginx
+// takes "http2 on;".
+func NginxH2Directive(ctx context.Context, probe exec.Runner) bool {
+	return nginxH2Directive(ctx, probe)
+}
+
+func nginxH2Directive(ctx context.Context, probe exec.Runner) bool {
+	nginxH2.once.Do(func() { nginxH2.on = DetectNginxH2(ctx, probe) })
+	return nginxH2.on
+}
+
+// DetectNginxH2 runs "nginx -v" (unprivileged) and parses the version.
+func DetectNginxH2(ctx context.Context, probe exec.Runner) bool {
+	if probe == nil {
+		return false
+	}
+	res, err := probe.Run(ctx, exec.Cmd{Name: "nginx", Args: []string{"-v"}})
+	if err != nil {
+		return false
+	}
+	return NginxHasH2Directive(res.Stderr + res.Stdout)
+}
+
+var nginxVerRe = regexp.MustCompile(`nginx/(\d+)\.(\d+)\.(\d+)`)
+
+// NginxHasH2Directive parses "nginx version: nginx/1.28.3 (Ubuntu)".
+func NginxHasH2Directive(v string) bool {
+	m := nginxVerRe.FindStringSubmatch(v)
+	if m == nil {
+		return false
+	}
+	a, _ := strconv.Atoi(m[1])
+	b, _ := strconv.Atoi(m[2])
+	c, _ := strconv.Atoi(m[3])
+	return a > 1 || (a == 1 && (b > 25 || (b == 25 && c >= 1)))
 }
 
 // NginxDataFor builds template data for s in the given mode.

@@ -407,14 +407,29 @@ type Log struct {
 	mu      sync.Mutex
 	seq     int64
 	partial []byte
+	written int64    // bytes in the file
+	dropped int64    // lines not written since the budget ran out
+	tail    []string // ring of the last dropped lines, written at close
 }
+
+// MaxLogBytes bounds one job log. Build output comes from customer code (git
+// deploy: npm, dotnet publish …) and lands in the panel's log directory, outside
+// the site's own disk usage; past the budget only a short tail is kept, so the
+// final error lines still show.
+var MaxLogBytes int64 = 16 << 20
+
+const logTailLines = 100
 
 func (m *Manager) openLog(id int64) (*Log, error) {
 	f, err := os.OpenFile(m.LogPath(id), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
 	if err != nil {
 		return nil, err
 	}
-	return &Log{m: m, id: id, f: f}, nil
+	l := &Log{m: m, id: id, f: f}
+	if fi, err := f.Stat(); err == nil {
+		l.written = fi.Size() // a retry appends to the same file
+	}
+	return l, nil
 }
 
 // ID is the job id.
@@ -463,6 +478,23 @@ func (l *Log) line(s string) {
 		s = s[:logs.MaxLineBytes]
 	}
 	s = time.Now().Format("15:04:05") + " " + s
+	if l.written+int64(len(s))+1 > MaxLogBytes {
+		if l.dropped == 0 {
+			l.emit(time.Now().Format("15:04:05") + " … iş logu sınıra ulaştı (" + strconv.FormatInt(MaxLogBytes>>20, 10) + " MB); bundan sonraki satırlardan yalnızca son " + strconv.Itoa(logTailLines) + " tanesi saklanacak")
+		}
+		l.dropped++
+		if len(l.tail) == logTailLines {
+			l.tail = append(l.tail[:0:0], l.tail[1:]...)
+		}
+		l.tail = append(l.tail, s)
+		return
+	}
+	l.emit(s)
+}
+
+// emit writes one finished line (mu held).
+func (l *Log) emit(s string) {
+	l.written += int64(len(s)) + 1
 	l.f.WriteString(s + "\n")
 	l.seq++
 	l.m.broker.Publish(l.id, Event{Seq: l.seq, Type: EventLine, Data: s})
@@ -473,6 +505,15 @@ func (l *Log) close() {
 	if len(l.partial) > 0 {
 		l.line(string(l.partial))
 		l.partial = nil
+	}
+	if l.dropped > 0 {
+		if skipped := l.dropped - int64(len(l.tail)); skipped > 0 {
+			l.emit(time.Now().Format("15:04:05") + " … " + strconv.FormatInt(skipped, 10) + " satır atlandı")
+		}
+		for _, t := range l.tail {
+			l.emit(t)
+		}
+		l.tail, l.dropped = nil, 0
 	}
 	l.mu.Unlock()
 	l.f.Close()

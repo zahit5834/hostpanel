@@ -71,20 +71,22 @@ admin_key_count() {
 }
 
 sshd_reload() {
-  # Ubuntu 24.04 starts ssh.service from ssh.socket: an inactive service reads
+  # Ubuntu 24.04/26.04 start ssh.service from ssh.socket: an inactive service reads
   # the new file on the next connection by itself.
   if systemctl is-active --quiet ssh.service; then
     systemctl reload ssh.service
   fi
 }
 
-# effective_ok PASSWORD ROOT — sshd -T reports the requested values.
+# effective_ok PASSWORD ROOT — sshd -T reports the requested values. sshd -T
+# spells prohibit-password "without-password" up to OpenSSH 9 (Ubuntu 24.04)
+# and "prohibit-password" from OpenSSH 10 (Ubuntu 26.04).
 effective_ok() {
-  local want_root=$2 eff
-  [[ $want_root == prohibit-password ]] && want_root=without-password
+  local eff root
   eff=$(sshd -T 2>/dev/null) || return 1
-  [[ $(awk '$1 == "passwordauthentication" {print $2}' <<<"$eff") == "$1" ]] &&
-    [[ $(awk '$1 == "permitrootlogin" {print $2}' <<<"$eff") == "$want_root" ]]
+  root=$(awk '$1 == "permitrootlogin" {print $2}' <<<"$eff")
+  [[ $root == without-password ]] && root=prohibit-password
+  [[ $(awk '$1 == "passwordauthentication" {print $2}' <<<"$eff") == "$1" ]] && [[ $root == "$2" ]]
 }
 
 restore_prev() {

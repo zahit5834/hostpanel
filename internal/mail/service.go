@@ -981,7 +981,9 @@ func (s *Service) StartDeleteMailbox(ctx context.Context, addr string) (int64, e
 		return 0, errors.New("sunucudaki son posta kutusu silinemez (posta sunucusu en az bir hesap ister)")
 	}
 	return s.Jobs.Submit(ctx, jobs.Spec{Kind: "mail.mailbox.delete", TargetType: "mail", TargetID: addr,
-		Summary: "Posta kutusu siliniyor: " + addr, Params: map[string]any{"address": addr}})
+		Summary: "Posta kutusu siliniyor: " + addr, Params: map[string]any{"address": addr},
+		// hp-mail.sh account-del finishes a deletion whose archive step failed.
+		Retryable: true})
 }
 
 func (s *Service) jobDeleteMailbox(ctx context.Context, l *jobs.Log, p map[string]any) error {

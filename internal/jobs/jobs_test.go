@@ -3,10 +3,13 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -147,4 +150,33 @@ func TestBrokerDropsSlowSubscriber(t *testing.T) {
 		t.Fatalf("n=%d", n)
 	}
 	unsub() // must not panic after close
+}
+
+func TestJobLogBudget(t *testing.T) {
+	old := MaxLogBytes
+	MaxLogBytes = 4 << 10
+	defer func() { MaxLogBytes = old }()
+	m, cancel := newManager(t)
+	defer cancel()
+	m.Register("noisy", func(ctx context.Context, l *Log, p map[string]any) error {
+		for i := 0; i < 2000; i++ {
+			fmt.Fprintf(l, "line %d %s\n", i, strings.Repeat("x", 40))
+		}
+		l.Printf("son satır")
+		return nil
+	})
+	id, err := m.Submit(context.Background(), Spec{Kind: "noisy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, m, id)
+	b, _ := os.ReadFile(m.LogPath(id))
+	if len(b) > 4<<10+logTailLines*80+200 {
+		t.Fatalf("log not bounded: %d bytes", len(b))
+	}
+	for _, want := range []string{"sınıra ulaştı", "satır atlandı", "line 1999", "son satır"} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
 }

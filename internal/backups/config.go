@@ -36,9 +36,12 @@ type SiteConfig struct {
 	CustomSnippet  string            `json:"custom_snippet"`
 	ActiveRelease  string            `json:"active_release"`
 	EnvSealed      map[string]string `json:"env_sealed"`
-	Databases      []ConfigDB        `json:"databases"`
-	Crons          []ConfigCron      `json:"crons,omitempty"`
-	Git            *ConfigGit        `json:"git,omitempty"` // the deploy key is not included
+	// EnvBound: the env values are sealed with EnvAAD(Domain, key), so they
+	// open only for this site's backup (older backups: false).
+	EnvBound  bool         `json:"env_bound,omitempty"`
+	Databases []ConfigDB   `json:"databases"`
+	Crons     []ConfigCron `json:"crons,omitempty"`
+	Git       *ConfigGit   `json:"git,omitempty"` // the deploy key is not included
 }
 
 // ConfigCron is a site cron in config.json.
@@ -79,6 +82,12 @@ func ConfigFor(site sites.Site, active string, envSealed map[string]string, dbs 
 		WWWMode: site.WWWMode, MemoryMaxMB: site.MemoryMaxMB, CPUQuotaPct: site.CPUQuotaPct, PersistentDirs: site.PersistentDirs,
 		HealthPath: site.HealthPath, MaxUploadMB: site.MaxUploadMB, Gzip: site.Gzip, HSTS: site.HSTS, ForceHTTPS: site.ForceHTTPS,
 		CustomSnippet: site.CustomSnippet, ActiveRelease: active, EnvSealed: envSealed, Databases: dbs}
+}
+
+// EnvAAD binds a sealed env value in config.json to its site and key: a value
+// copied into another site's (forged) backup does not open.
+func EnvAAD(domain, key string) []byte {
+	return []byte("hostpanel-backup-env\x00" + domain + "\x00" + key)
 }
 
 // ParseConfig reads config.json.

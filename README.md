@@ -1,9 +1,9 @@
 # HostPanel
 
-Ubuntu 24.04 için tek yöneticili, ultra hafif hosting kontrol paneli: Go, tek statik binary (~19 MB), boşta < 30 MB RAM, boşta ~%0 CPU.
+Ubuntu 24.04 ve 26.04 LTS için tek yöneticili, ultra hafif hosting kontrol paneli: Go, tek statik binary (~19 MB), boşta < 30 MB RAM, boşta ~%0 CPU.
 
 ## Özellikler
-- **Siteler:** ASP.NET Core, Node.js, PHP 8.3 (site başına php-fpm) ve statik/SPA. Her site kendi Linux kullanıcısı ve sıkı sandbox'lı systemd unit'iyle çalışır. İsteğe bağlı olarak tüm alt alan adlarını karşılar (`*.alanadi.com`).
+- **Siteler:** ASP.NET Core, Node.js, PHP (Ubuntu deposundaki sürüm: 24.04 → 8.3, 26.04 → 8.5; site başına php-fpm) ve statik/SPA. Her site kendi Linux kullanıcısı ve sıkı sandbox'lı systemd unit'iyle çalışır. İsteğe bağlı olarak tüm alt alan adlarını karşılar (`*.alanadi.com`).
 - **Deploy:** zip yükleme veya Git (SSH deploy key / açık https), sunucuda build. Health check başarısızsa önceki sürüme otomatik döner; tek tıkla rollback.
 - **SSL:** Let's Encrypt (DNS + HTTP ön kontrolü, otomatik yenileme), panelin DNS sunucusuyla DNS doğrulaması ve wildcard (`*.alanadi.com`) sertifika, CSR üretimi, ücretli sertifika doğrulama ve kurulumu, bitiş takibi.
 - **MSSQL 2025 (Docker):** müşteri başına login, izole veritabanları, dış erişim için IP allowlist + UFW.
@@ -23,7 +23,7 @@ Ubuntu 24.04 için tek yöneticili, ultra hafif hosting kontrol paneli: Go, tek 
 - **Panel yönetimi:** panelden tek tıkla güncelleme (otomatik geri dönüşlü), yapılandırmayı dışa/içe aktarma.
 
 ## Gereksinimler
-- Ubuntu 24.04 LTS, amd64 veya arm64
+- Ubuntu 24.04 ya da 26.04 LTS, amd64 veya arm64
 - root (sudo) erişimi
 - Önerilen en az 2 GB RAM; MSSQL kullanılacaksa 4 GB (PostgreSQL varsayılan olarak 2 GB ayırır, en az 512 MB; posta sunucusu 1 GB, virüs taramasıyla en az 2.5 GB)
 - Panel için alan adı isteğe bağlıdır. Verilmezse panel `https://<sunucu-ip>:8443` adresinde self-signed sertifikayla açılır.

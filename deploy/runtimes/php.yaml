@@ -2,13 +2,15 @@ id: php
 displayName: "PHP"
 type: fastcgi
 versions:
-  # Only PHP 8.3 from the Ubuntu 24.04 archive (apt). Each site runs its own
-  # php-fpm master (hp-site-<short>.service) with its own pool config.
-  list-command: ["/usr/sbin/php-fpm8.3", "-v"]
-  list-regex: '^PHP (8\.3)\.'
+  # Only the PHP of the Ubuntu release's archive (apt): 24.04 → 8.3,
+  # 26.04 → 8.5. Each site runs its own php-fpm master
+  # (hp-site-<short>.service) with its own pool config.
+  list-dir: /usr/sbin
+  list-files: true
+  list-regex: '^php-fpm(8\.[0-9])$'
   available: php-ubuntu
   install-script: php.sh
-startCommand: "/usr/sbin/php-fpm8.3 --nodaemonize --fpm-config=/etc/hostpanel/php/{{domain}}.conf"
+startCommand: "/usr/sbin/php-fpm{{version}} --nodaemonize --fpm-config=/etc/hostpanel/php/{{domain}}.conf"
 systemdTemplate: "php-fpm.service.tpl"
 nginxTemplate: "fastcgi.conf.tpl"
 siteFields:
@@ -35,7 +37,7 @@ siteFields:
     default: "5"
     help: "Aynı anda işlenebilecek istek sayısı. Boşta işlem çalışmaz (pm = ondemand)."
 info: >-
-  PHP 8.3 (Ubuntu deposu), site başına ayrı php-fpm süreci ve kullanıcısı.
-  Kurulu eklentiler: opcache, mysql, pgsql, sqlite3, curl, mbstring, xml, zip,
+  PHP (Ubuntu deposundaki sürüm: 24.04'te 8.3, 26.04'te 8.5), site başına ayrı
+  php-fpm süreci ve kullanıcısı. Kurulu eklentiler: opcache, mysql, pgsql, sqlite3, curl, mbstring, xml, zip,
   gd, intl, bcmath, sybase (pdo_dblib — MSSQL'e FreeTDS ile). Ortam değişkenleri
   getenv() / $_SERVER ile okunur. composer sunucuda kurulu.

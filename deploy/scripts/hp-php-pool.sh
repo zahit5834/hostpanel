@@ -26,10 +26,12 @@ case $action in
 
     # The socket lives in the setgid (www-data) site tree: it gets group
     # www-data, so nginx can connect and other sites cannot.
+    # Made by the site user (the tree is setgid www-data): root never creates
+    # or chowns a path inside a site-user-owned directory by name.
     [[ ! -L $dir/run ]] || die "${dir}/run symlink olamaz"
-    install -d -o "$user" -g www-data -m 2750 "$dir/run"
+    site_user_dir "$user" "$dir/run" 2750
     [[ ! -L $dir/.sessions ]] || die "${dir}/.sessions symlink olamaz"
-    install -d -o "$user" -g "$user" -m 0700 "$dir/.sessions"
+    site_user_dir "$user" "$dir/.sessions" 0700
     ensure_etc_dir
     install -d -o root -g root -m 0755 "$PHP_CONF_DIR"
 

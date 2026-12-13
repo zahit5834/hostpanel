@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -185,6 +186,21 @@ func TestRenderNginxTLS(t *testing.T) {
 	// The www redirect server is covered by the certificate, so it listens on 443 too.
 	if strings.Count(conf, "listen 443 ssl http2;") != 2 {
 		t.Errorf("expected 2 TLS server blocks:\n%s", conf)
+	}
+	// nginx >= 1.25.1 (Ubuntu 26.04): "http2 on;" per server block.
+	d.H2Directive = true
+	if h2, _ := RenderNginx(templatesDir, "proxy.conf.tpl", d); strings.Count(h2, "listen 443 ssl;") != 2 ||
+		strings.Count(h2, "    http2 on;") != 2 || strings.Contains(h2, "ssl http2") {
+		t.Errorf("h2 directive:\n%s", h2)
+	} else if err := ValidateConf(h2, "ornek.com"); err != nil {
+		t.Errorf("h2 config rejected: %v", err)
+	}
+	d.H2Directive = false
+	for v, want := range map[string]bool{"nginx version: nginx/1.24.0 (Ubuntu)": false, "nginx version: nginx/1.25.0": false,
+		"nginx version: nginx/1.25.1": true, "nginx version: nginx/1.28.3 (Ubuntu)": true, "garbage": false} {
+		if NginxHasH2Directive(v) != want {
+			t.Errorf("NginxHasH2Directive(%q) != %v", v, want)
+		}
 	}
 
 	// force_https: port 80 only redirects (ACME + probe excepted).
@@ -482,11 +498,20 @@ func TestCreateDotnetAndDeployRevert(t *testing.T) {
 		t.Fatalf("%+v", j)
 	}
 	calls := strings.Join(e.run.list(), "\n")
-	unit := "hp-site-unit.sh install api.ornek.com api_ornek_com proxy-service.service.tpl 768 150 -- /usr/share/dotnet/dotnet Api.dll"
+	site, _ = e.svc.Store.Get(ctx, site.ID)
+	// The unit gets the site's own upstream port (SocketBindAllow).
+	unit := fmt.Sprintf("hp-site-unit.sh install api.ornek.com api_ornek_com proxy-service.service.tpl 768 150 %d -- /usr/share/dotnet/dotnet Api.dll", site.Port)
 	if !strings.Contains(calls, unit) || !strings.Contains(calls, "hp-site-env.sh write api.ornek.com") {
 		t.Fatalf("calls:\n%s", calls)
 	}
-	site, _ = e.svc.Store.Get(ctx, site.ID)
+	// RefreshUnits re-renders it (no restart).
+	before := len(e.run.list())
+	if n, err := e.svc.RefreshUnits(ctx); err != nil || n != 1 {
+		t.Fatalf("refresh %d %v", n, err)
+	}
+	if after := e.run.list()[before:]; len(after) != 1 || !strings.Contains(after[0], unit) {
+		t.Fatalf("refresh calls %v", after)
+	}
 	if site.Port < PortMin || site.Port > PortMax {
 		t.Fatalf("port %d", site.Port)
 	}

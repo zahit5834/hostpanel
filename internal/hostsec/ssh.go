@@ -260,7 +260,8 @@ type SSHLogin struct {
 }
 
 // ParseAccepted extracts sshd's successful logins from auth.log lines
-// ("<RFC3339> host sshd[pid]: Accepted publickey for u from 1.2.3.4 port 5 ssh2: ED25519 SHA256:…").
+// ("<RFC3339> host sshd[pid]: Accepted publickey for u from 1.2.3.4 port 5 ssh2: ED25519 SHA256:…";
+// OpenSSH 10, Ubuntu 26.04: "sshd-session[pid]: …").
 func ParseAccepted(lines []string) []SSHLogin {
 	var out []SSHLogin
 	for _, l := range lines {

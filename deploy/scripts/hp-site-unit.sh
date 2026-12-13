@@ -2,7 +2,7 @@
 # hp-site-unit.sh — render/remove the systemd unit of a proxy site.
 # The unit is rendered HERE from validated arguments (never from panel-supplied
 # file content), so a compromised panel cannot create e.g. a User=root unit.
-# Usage: hp-site-unit.sh install <domain> <short> <template> <memoryMB> <cpuPct> -- <exec> [args...]
+# Usage: hp-site-unit.sh install <domain> <short> <template> <memoryMB> <cpuPct> <port|0> -- <exec> [args...]
 #        hp-site-unit.sh remove <short>
 source "$(dirname "$(readlink -f "$0")")/lib.sh"
 require_root
@@ -11,9 +11,11 @@ validate_oneof "$action" install remove
 
 case $action in
   install)
-    [[ $# -ge 8 && ${7:-} == "--" ]] || die "kullanım: $(basename "$0") install <domain> <short> <template> <memMB> <cpu%> -- <exec> [args...]"
-    domain=$2 short=$3 tpl=$4 mem=$5 cpu=$6
-    shift 7
+    [[ $# -ge 9 && ${8:-} == "--" ]] || die "kullanım: $(basename "$0") install <domain> <short> <template> <memMB> <cpu%> <port|0> -- <exec> [args...]"
+    domain=$2 short=$3 tpl=$4 mem=$5 cpu=$6 port=$7
+    shift 8
+    # 0 = no upstream port (php-fpm listens on a unix socket)
+    [[ $port == 0 ]] || { [[ $port =~ ^[0-9]{4}$ ]] && ((port >= SITE_PORT_MIN && port <= SITE_PORT_MAX)); } || die "geçersiz port: ${port}"
     dir=$(site_dir "$domain")
     validate_short "$short"
     user="site_${short}"
@@ -26,10 +28,10 @@ case $action in
 
     bin=$1
     shift
-    [[ $bin == /usr/share/dotnet/dotnet || $bin =~ ^/opt/node/v[0-9]+\.[0-9]+\.[0-9]+/bin/node$ || $bin == /usr/sbin/php-fpm8.3 ]] \
+    [[ $bin == /usr/share/dotnet/dotnet || $bin =~ ^/opt/node/v[0-9]+\.[0-9]+\.[0-9]+/bin/node$ || $bin =~ ^/usr/sbin/php-fpm8\.[0-9]$ ]] \
       || die "izin verilmeyen çalıştırılabilir: ${bin}"
     [[ -x $bin ]] || die "çalıştırılabilir bulunamadı (altyapı kurulu mu?): ${bin}"
-    if [[ $bin == /usr/sbin/php-fpm8.3 ]]; then
+    if [[ $bin == /usr/sbin/php-fpm* ]]; then
       # php-fpm only ever reads the config hp-php-pool.sh wrote for this domain.
       [[ $# -eq 2 && $1 == --nodaemonize && $2 == "--fpm-config=$PHP_CONF_DIR/$domain.conf" ]] \
         || die "php-fpm argümanları: --nodaemonize --fpm-config=${PHP_CONF_DIR}/${domain}.conf"
@@ -53,6 +55,7 @@ case $action in
     out=${out//\{\{memory\}\}/$mem}
     out=${out//\{\{cpu\}\}/$cpu}
     out=${out//\{\{rwpath\}\}/$dir}
+    out=${out//\{\{socketbind\}\}/$(site_bind_rules "$port")}
     [[ $out != *'{{'* ]] || die "şablonda bilinmeyen yer tutucu kaldı"
 
     printf '%s\n' "$out" | atomic_write "/etc/systemd/system/${unit}.service" 0644 root:root

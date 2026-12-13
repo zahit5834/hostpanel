@@ -14,7 +14,7 @@ import (
 func TestPHPSiteLifecycle(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	// fake=true: PHP 8.3 (static source list) counts as installed.
+	// fake=true: the distribution PHP (8.3, pinned in TestMain) counts as installed.
 	e.svc.Runtimes, _ = runtimes.Load("../../deploy/runtimes", &exec.DryRun{}, true)
 	site, jobID, err := e.svc.Create(ctx, CreateInput{CustomerID: e.cust, Domain: "php-site.com", RuntimeID: "php", RuntimeVersion: "8.3",
 		MemoryMaxMB: 512, CPUQuotaPct: 100, Fields: map[string]string{"docroot": "public", "maxChildren": "8"}, PersistentDirs: "public/uploads storage"})
@@ -28,7 +28,7 @@ func TestPHPSiteLifecycle(t *testing.T) {
 	for _, w := range []string{
 		"hp-site-env.sh write php-site.com",
 		"hp-php-pool.sh install php-site.com php_site_com 256 8 50",
-		"hp-site-unit.sh install php-site.com php_site_com php-fpm.service.tpl 512 100 -- /usr/sbin/php-fpm8.3 --nodaemonize --fpm-config=/etc/hostpanel/php/php-site.com.conf",
+		"hp-site-unit.sh install php-site.com php_site_com php-fpm.service.tpl 512 100 0 -- /usr/sbin/php-fpm8.3 --nodaemonize --fpm-config=/etc/hostpanel/php/php-site.com.conf",
 	} {
 		if !strings.Contains(calls, w) {
 			t.Fatalf("missing %q in:\n%s", w, calls)

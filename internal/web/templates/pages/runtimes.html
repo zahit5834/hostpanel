@@ -10,17 +10,17 @@
     <thead><tr><th>Altyapı</th><th>Kurulu</th><th>Yeni yama</th><th class="right">Taşınacak site</th><th></th></tr></thead>
     <tbody>
     {{range .Patches}}<tr>
-      <td>{{.Name}}</td><td><code>{{.From}}</code></td><td><code>{{.To}}</code>{{if .ToInstalled}} <span class="muted small">(kurulu)</span>{{end}}</td>
+      <td>{{.Name}}{{if .Distro}}<br><span class="muted small">Ubuntu sürümü değişti; {{.From}} artık depoda yok</span>{{end}}</td><td><code>{{.From}}</code></td><td><code>{{.To}}</code>{{if .ToInstalled}} <span class="muted small">(kurulu)</span>{{end}}</td>
       <td class="right">{{len .Sites}}</td>
       <td class="right">{{if or .Sites (not .ToInstalled)}}
         <form method="post" action="/runtimes/{{.Runtime}}/patch" class="inline-form">
           <input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="from" value="{{.From}}"><input type="hidden" name="to" value="{{.To}}">
-          <button type="submit" class="primary" data-confirm="{{.Name}} {{.To}} kurulacak ve {{len .Sites}} site tek tek yeni sürüme alınacak (her biri yeniden başlatılıp sağlık kontrolünden geçer; başarısız olan {{.From}} sürümünde kalır). Devam edilsin mi?">{{if .ToInstalled}}Siteleri taşı{{else}}Kur ve siteleri taşı{{end}}</button>
+          <button type="submit" class="primary" data-confirm="{{.Name}} {{.To}} kurulacak ve {{len .Sites}} site tek tek yeni sürüme alınacak (her biri yeniden başlatılıp sağlık kontrolünden geçer; başarısız olan {{.From}} sürümünde kalır).{{if .Distro}} Bu bir ara sürüm geçişidir: eski PHP kodu uyarı ya da hata verebilir, önce sitelerin yedeğini alın.{{end}} Devam edilsin mi?">{{if .ToInstalled}}Siteleri taşı{{else}}Kur ve siteleri taşı{{end}}</button>
         </form>{{else}}<span class="muted small">{{.From}} kullanılmıyor, aşağıdan kaldırılabilir</span>{{end}}</td>
     </tr>{{end}}
     </tbody>
   </table>
-  <p class="muted small">Yalnızca aynı sürüm hattındaki yamalar önerilir (.NET 10.0.x, Node 24.x); ana sürüm değişikliği hiçbir zaman otomatik yapılmaz. Taşıma bittikten sonra eski sürüm kullanılmıyorsa "Kaldır" ile silebilirsiniz.</p>
+  <p class="muted small">Yalnızca aynı sürüm hattındaki yamalar önerilir (.NET 10.0.x, Node 24.x); ana sürüm değişikliği hiçbir zaman otomatik yapılmaz. PHP istisnadır: Ubuntu sürüm yükseltmesinden sonra (24.04 → 26.04: PHP 8.3 → 8.5) eski sürümdeki siteler dağıtımın sürümüne taşınabilir. Taşıma bittikten sonra eski sürüm kullanılmıyorsa "Kaldır" ile silebilirsiniz.</p>
 </section>
 {{end}}
 {{range .Rows}}{{$def := .Def}}
@@ -50,7 +50,7 @@
         <input type="hidden" name="_csrf" value="{{$.CSRF}}">
         <select name="version">{{range .Available}}<option value="{{.Version}}">{{.Version}}{{if .Label}} · {{.Label}}{{end}}</option>{{end}}</select>
         <div><button type="submit" class="primary">Kur</button></div>
-        <p class="muted small">{{if $apt}}Ubuntu deposundan apt ile kurulur (php8.3-fpm, cli, yaygın eklentiler, composer). Dağıtımın kendi php8.3-fpm servisi kapatılır; her PHP sitesi kendi php-fpm sürecini çalıştırır.{{else}}Resmi dağıtımdan indirilir, sağlama toplamı doğrulanır.{{end}}</p>
+        <p class="muted small">{{if $apt}}Ubuntu deposundaki sürüm apt ile kurulur (24.04: PHP 8.3, 26.04: PHP 8.5 — php-fpm, cli, yaygın eklentiler, composer). Dağıtımın kendi php-fpm servisi kapatılır; her PHP sitesi kendi php-fpm sürecini çalıştırır.{{else}}Resmi dağıtımdan indirilir, sağlama toplamı doğrulanır.{{end}}</p>
       </form>
       {{else if not .RemoteErr}}<p class="muted">Tüm güncel sürümler kurulu.</p>{{end}}
     </div>

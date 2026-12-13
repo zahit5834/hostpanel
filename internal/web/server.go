@@ -167,6 +167,7 @@ func (s *Server) HTTPServer() *http.Server {
 		IdleTimeout:       90 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(s.Log.Handler(), slog.LevelWarn),
+		ConnContext:       connContext,
 	}
 }
 

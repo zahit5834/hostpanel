@@ -44,6 +44,7 @@ type Field struct {
 type Versions struct {
 	ListCommand   []string `yaml:"list-command"`   // argv, run unprivileged
 	ListDir       string   `yaml:"list-dir"`       // or: one sub-directory per version
+	ListFiles     bool     `yaml:"list-files"`     // list-dir: match files too (/usr/sbin/php-fpmX.Y)
 	ListRegex     string   `yaml:"list-regex"`     // first capture group = version
 	Available     string   `yaml:"available"`      // remote source id: dotnet-releases | node-dist
 	InstallScript string   `yaml:"install-script"` // scripts/runtimes/<file>, via hp-runtime.sh
@@ -199,7 +200,7 @@ func (p *yamlProvider) InstalledVersions(ctx context.Context) ([]string, error) 
 			return nil, err
 		}
 		for _, e := range ents {
-			if e.IsDir() {
+			if e.IsDir() || v.ListFiles {
 				lines = append(lines, e.Name())
 			}
 		}

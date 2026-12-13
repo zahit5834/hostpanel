@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -350,18 +351,47 @@ func serve(args []string) error {
 	go bkSvc.RunScheduler(jobCtx)
 	go notifySvc.Run(jobCtx)
 	go monSvc.Run(jobCtx)
-	go metricsSvc.Run(jobCtx)                                              // 5-minute samples / heartbeat (sleeps without a timer when both are off)
-	go srv.RunSummary(jobCtx)                                              // daily/weekly digest (no timer while off)
-	go notifySvc.RunBot(jobCtx, srv.BotCommand)                            // Telegram commands (no connection while off)
-	go func() { mailSvc.EnsureVhost(jobCtx); mailSvc.EnsureOps(jobCtx) }() // one-shot: a panel update runs the old hp-update.sh
+	go metricsSvc.Run(jobCtx)                   // 5-minute samples / heartbeat (sleeps without a timer when both are off)
+	go srv.RunSummary(jobCtx)                   // daily/weekly digest (no timer while off)
+	go notifySvc.RunBot(jobCtx, srv.BotCommand) // Telegram commands (no connection while off)
+	go func() {                                 // one-shot: a panel update runs the old hp-update.sh
+		mailSvc.EnsureVhost(jobCtx)
+		mailSvc.EnsureOps(jobCtx)
+		srv.NginxSyntaxSync(jobCtx) // after a release upgrade (nginx 1.24 → 1.28)
+		srv.SiteUnitSync(jobCtx)    // port rules (systemd with BPF)
+	}()
 	cronDone := make(chan struct{})
 	go func() { cronSvc.Run(jobCtx); close(cronDone) }()
 	srv.BaseCtx = jobCtx
 
 	hs := srv.HTTPServer()
-	errc := make(chan error, 1)
-	go func() { errc <- hs.ListenAndServe() }()
-	log.Info("hostpanel started", "version", version, "listen", cfg.Listen, "dev", cfg.Dev, "dry_run", cfg.DryRun)
+	unixLn, tcpLn, err := srv.Listeners(config.SocketMarker)
+	if err != nil {
+		cancelJobs()
+		return err
+	}
+	errc := make(chan error, 2)
+	listening := []string{}
+	if unixLn != nil {
+		go func() { errc <- hs.Serve(unixLn) }()
+		listening = append(listening, cfg.Socket)
+	}
+	if tcpLn != nil {
+		go func() {
+			err := hs.Serve(tcpLn)
+			if errors.Is(err, net.ErrClosed) && unixLn != nil {
+				return // closed by SwitchToSocket; the socket keeps serving
+			}
+			errc <- err
+		}()
+		listening = append(listening, cfg.Listen)
+	}
+	if unixLn != nil && tcpLn != nil && !cfg.Dev && !cfg.DryRun {
+		// First start after an update from a release without the socket.
+		sockTimer := time.AfterFunc(3*time.Minute, func() { srv.SwitchToSocket(jobCtx, tcpLn) })
+		defer sockTimer.Stop()
+	}
+	log.Info("hostpanel started", "version", version, "listen", strings.Join(listening, " "), "dev", cfg.Dev, "dry_run", cfg.DryRun)
 	activity.Record(ctx, logs.Entry{Action: "system.start", Summary: "Panel başlatıldı (" + version + ")"}, nil)
 
 	select {

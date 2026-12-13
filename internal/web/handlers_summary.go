@@ -483,7 +483,7 @@ func (s *Server) botRestart(ctx context.Context, args []string) string {
 	if err != nil || !u.TOTPEnabled {
 		return "Bu komut için panelde iki adımlı doğrulama (2FA) açık olmalı."
 	}
-	if err := s.Auth.CheckRate(ctx, botRateKey); err != nil {
+	if err := s.Auth.CheckRate(ctx, botRateKey); err != nil || s.factorLimited(ctx, botRateKey) {
 		return "Çok fazla hatalı kod; 15 dk sonra deneyin."
 	}
 	code := args[1]
@@ -494,6 +494,7 @@ func (s *Server) botRestart(ctx context.Context, args []string) string {
 		ok = ok && !rec
 	}
 	s.Auth.RecordAttempt(ctx, botRateKey, ok)
+	s.factorResult(ctx, ok)
 	if !ok {
 		s.writeAuthLog("login failed", botRateKey, "telegram")
 		s.Activity.Record(ctx, logs.Entry{Action: "telegram.command", TargetType: "site", TargetID: args[0], Status: logs.StatusFailed,

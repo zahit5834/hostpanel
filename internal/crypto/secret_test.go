@@ -53,3 +53,20 @@ func TestLoadKeyRejectsLoosePerms(t *testing.T) {
 		t.Fatalf("non-strict should accept: %v", err)
 	}
 }
+
+func TestSealAADBindsOwner(t *testing.T) {
+	b, err := New(make([]byte, keySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _ := b.SealAAD([]byte("pw"), []byte("a.com/K"))
+	if pt, err := b.OpenAAD(v, []byte("a.com/K")); err != nil || string(pt) != "pw" {
+		t.Fatalf("open: %q %v", pt, err)
+	}
+	if _, err := b.OpenAAD(v, []byte("b.com/K")); err == nil {
+		t.Fatal("opened with another owner")
+	}
+	if _, err := b.Open(v); err == nil {
+		t.Fatal("bound value opened without aad")
+	}
+}

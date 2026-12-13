@@ -14,6 +14,13 @@ umask 027
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL=C
 
+# install(1) with GNU semantics on every release. GNU install ignores the
+# umask (missing parents of "install -d" are 0755, the default mode is 0755);
+# Ubuntu 26.04's uutils install applies it, so under our umask 027/077 a
+# missing parent became 0750/0700 — e.g. a fresh /var/www kept site users out
+# of /var/www/sites. An explicit -m is exact in both.
+install() { (umask 022 && command install "$@"); }
+
 die() {
   echo "HATA: $*" >&2
   exit 1
@@ -25,6 +32,55 @@ log() {
 
 require_root() {
   [[ ${EUID} -eq 0 ]] || die "root olarak çalıştırılmalı (sudo)"
+}
+
+# distro_php_version [OS_RELEASE] — the PHP X.Y in this Ubuntu release's
+# archive (the only PHP the panel installs): 24.04 → 8.3, 26.04 → 8.5.
+# Fails on other releases.
+distro_php_version() {
+  local id ver
+  id=$(. "${1:-/etc/os-release}" && echo "${ID:-}") || return 1
+  ver=$(. "${1:-/etc/os-release}" && echo "${VERSION_ID:-}") || return 1
+  [[ $id == ubuntu ]] || return 1
+  case $ver in
+    24.04) echo 8.3 ;;
+    26.04) echo 8.5 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Upstream ports of proxy sites (Go: sites.PortMin/PortMax).
+SITE_PORT_MIN=5000 SITE_PORT_MAX=5999
+
+# site_bind_rules PORT|0 — systemd SocketBindAllow/Deny lines for a site's
+# processes (site unit, php-fpm, cron, build). While another site, SQL Server,
+# PostgreSQL or the panel is down, a site user could otherwise bind its
+# loopback port and receive its traffic (passwords included). Only systemd
+# built with BPF (Ubuntu 26.04; not 24.04's 255) enforces it — otherwise
+# nothing is printed. Ports < 1024 need a capability site users lack; an
+# ephemeral port (bind to 0) stays allowed.
+site_bind_rules() {
+  local port=$1 p
+  [[ $(systemctl --version 2>/dev/null) == *+BPF_FRAMEWORK* ]] || return 0
+  [[ $port == 0 ]] || echo "SocketBindAllow=tcp:${port}"
+  echo "SocketBindDeny=tcp:${SITE_PORT_MIN}-${SITE_PORT_MAX}"
+  for p in 1433 5432 $(panel_guard_ports); do
+    echo "SocketBindDeny=tcp:${p}"
+  done
+}
+
+# panel_guard_ports — the panel's own ports >= 1024: the internal listen port
+# (TCP during the socket transition) and the nginx ports from config.yaml.
+panel_guard_ports() {
+  local l p seen=" "
+  l=$(config_value listen 2>/dev/null || true)
+  for p in "${l##*:}" "$(config_value panel_port 2>/dev/null || true)" "$(config_value panel_ip_port 2>/dev/null || true)" 8090 8443; do
+    [[ $p =~ ^[0-9]{4,5}$ ]] && ((p >= 1024 && p <= 65535)) || continue
+    ((p >= SITE_PORT_MIN && p <= SITE_PORT_MAX)) && continue
+    [[ $seen == *" $p "* ]] && continue
+    seen+="$p "
+    echo "$p"
+  done
 }
 
 # validate_domain NAME — lowercase FQDN, labels 1-63 chars, total <= 253, at least one dot.
@@ -709,6 +765,10 @@ run_as_site() {
     -p PrivateDevices=yes -p ProtectKernelTunables=yes -p ProtectKernelModules=yes
     -p ProtectControlGroups=yes -p RestrictSUIDSGID=yes -p LockPersonality=yes
     -p ReadWritePaths="$dir" -p UMask=0027 -p SyslogIdentifier="$unit")
+  local rule
+  while IFS= read -r rule; do
+    [[ -n $rule ]] && args+=(-p "$rule")
+  done < <(site_bind_rules 0)
   [[ -f $ENV_DIR/$domain.env ]] && args+=(-p EnvironmentFile="$ENV_DIR/$domain.env")
   systemd-run "${args[@]}" -- /bin/bash -c "$cmd" </dev/null
 }
@@ -716,6 +776,22 @@ run_as_site() {
 # finalize_release DIR USER REL [persistent_dir...] — link persistent dirs from
 # shared/ into a release and fix permissions (nginx's group may read). Runs the
 # file operations as the site user.
+# site_user_dir USER PATH 2750|0700 — ensure a directory inside a site tree,
+# made by the site user. Root must never create, chown or chmod a path below a
+# site-user-owned directory by name: the user can replace any entry with a
+# symlink between root's check and its use. Group www-data and the setgid bit
+# are inherited from the (setgid) parent; the mode comes from the umask, since
+# a chmod by the owner, who is not in www-data, would clear the setgid bit.
+site_user_dir() {
+  local um
+  case $3 in
+    2750) um=027 ;;
+    0700) um=077 ;;
+    *) die "site_user_dir: desteklenmeyen mod: $3" ;;
+  esac
+  (umask "$um" && runuser -u "$1" -- mkdir -p -- "$2") || die "dizin oluşturulamadı: $2"
+}
+
 finalize_release() {
   local dir=$1 user=$2 rel=$3 d
   shift 3
@@ -745,7 +821,49 @@ HP_VHOST_LINK=/etc/nginx/sites-enabled/hostpanel.conf
 PANEL_TLS_DIR=/etc/hostpanel/panel-tls
 PANEL_CERT_NAME=hostpanel-panel
 PANEL_UPSTREAM=127.0.0.1:8090
+# The panel's unix socket (Go config.DefaultSocket) and the marker root writes
+# once nginx proxies to it (config.SocketMarker). The socket's directory is the
+# unit's RuntimeDirectory (hostpanel:www-data 2750): site users can neither
+# claim the address while the panel is down (as with 127.0.0.1:8090) nor
+# connect to it.
+PANEL_SOCKET=/run/hostpanel/panel.sock
+PANEL_SOCKET_MARKER=/etc/hostpanel/panel-socket
 UPDATE_DIR=/var/lib/hostpanel-update
+
+# panel_socket_mode — nginx should proxy to the unix socket: the marker exists
+# and the installed unit creates the socket directory (a release older than
+# the socket, e.g. after a rollback or a downgrade, still listens on TCP only).
+panel_socket_mode() {
+  [[ -f $PANEL_SOCKET_MARKER && ! -L $PANEL_SOCKET_MARKER && -f $HP_UNIT ]] || return 1
+  grep -qx 'RuntimeDirectory=hostpanel' "$HP_UNIT"
+}
+
+# panel_proxy_target — what the panel vhost's proxy_pass points at.
+panel_proxy_target() {
+  if panel_socket_mode; then
+    printf 'unix:%s:\n' "$PANEL_SOCKET"
+  else
+    printf '%s\n' "$PANEL_UPSTREAM"
+  fi
+}
+
+# panel_healthz — the running panel's /healthz body ("" when unreachable).
+panel_healthz() {
+  if panel_socket_mode; then
+    curl -fsS --max-time 3 --unix-socket "$PANEL_SOCKET" http://localhost/healthz 2>/dev/null || true
+  else
+    curl -fsS --max-time 3 "http://$(panel_tcp_addr)/healthz" 2>/dev/null || true
+  fi
+}
+
+# panel_tcp_addr — the panel's TCP listen address from config.yaml.
+panel_tcp_addr() {
+  local l
+  l=$(config_value listen)
+  [[ -n $l ]] || l=$PANEL_UPSTREAM
+  [[ $l =~ ^127\.0\.0\.1:[0-9]{1,5}$ ]] || die "beklenmeyen listen adresi: ${l}"
+  printf '%s\n' "$l"
+}
 
 # config_value KEY — top-level scalar from config.yaml ("" when missing).
 # config.yaml is root:hostpanel 0640, so root may trust what it reads here.
@@ -905,25 +1023,53 @@ CONF
   fi
   case $mode in
     acme) return 0 ;;
-    ip) _panel_tls_server "$port" "ssl http2 default_server" _ "$PANEL_TLS_DIR/cert.pem" "$PANEL_TLS_DIR/key.pem" "" ;;
+    ip) _panel_tls_server "$port" default_server _ "$PANEL_TLS_DIR/cert.pem" "$PANEL_TLS_DIR/key.pem" "" ;;
     domain)
-      _panel_tls_server "$port" "ssl http2" "$domain" "/etc/letsencrypt/live/$PANEL_CERT_NAME/fullchain.pem" \
+      _panel_tls_server "$port" "" "$domain" "/etc/letsencrypt/live/$PANEL_CERT_NAME/fullchain.pem" \
         "/etc/letsencrypt/live/$PANEL_CERT_NAME/privkey.pem" '    add_header Strict-Transport-Security "max-age=31536000" always;'
       if [[ -n $ip_port ]]; then
-        _panel_tls_server "$ip_port" "ssl http2 default_server" _ "$PANEL_TLS_DIR/cert.pem" "$PANEL_TLS_DIR/key.pem" ""
+        _panel_tls_server "$ip_port" default_server _ "$PANEL_TLS_DIR/cert.pem" "$PANEL_TLS_DIR/key.pem" ""
       fi
       ;;
   esac
 }
 
-# _panel_tls_server PORT LISTEN_OPTS NAME CERT KEY HSTS_LINE — one HTTPS block
-# proxying to the panel.
+# nginx_h2_directive — true when nginx has the "http2 on;" directive (1.25.1+,
+# Ubuntu 26.04: 1.28), where "listen … http2" is deprecated and warns on every
+# nginx -t. Ubuntu 24.04's 1.24 knows only the listen parameter.
+# HP_NGINX_H2=0|1 overrides the detection (tests).
+nginx_h2_directive() {
+  if [[ -n ${HP_NGINX_H2:-} ]]; then
+    [[ $HP_NGINX_H2 == 1 ]]
+    return
+  fi
+  local v a b c
+  v=$(nginx -v 2>&1) || return 1
+  [[ $v =~ nginx/([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+  a=${BASH_REMATCH[1]} b=${BASH_REMATCH[2]} c=${BASH_REMATCH[3]}
+  ((a > 1 || (a == 1 && (b > 25 || (b == 25 && c >= 1)))))
+}
+
+# tls_listen PORT [default_server] — the HTTPS listen lines (IPv4 + IPv6) with
+# HTTP/2 in the syntax this nginx expects.
+tls_listen() {
+  local port=$1 extra=${2:+ $2}
+  if nginx_h2_directive; then
+    printf '    listen %s ssl%s;\n    listen [::]:%s ssl%s;\n    http2 on;\n' "$port" "$extra" "$port" "$extra"
+  else
+    printf '    listen %s ssl http2%s;\n    listen [::]:%s ssl http2%s;\n' "$port" "$extra" "$port" "$extra"
+  fi
+}
+
+# _panel_tls_server PORT [default_server] NAME CERT KEY HSTS_LINE — one HTTPS
+# block proxying to the panel.
 _panel_tls_server() {
-  local port=$1 opts=$2 name=$3 cert=$4 key=$5 hsts=$6
+  local port=$1 opts=$2 name=$3 cert=$4 key=$5 hsts=$6 upstream listen
+  upstream=$(panel_proxy_target)
+  listen=$(tls_listen "$port" "$opts")
   cat <<CONF
 server {
-    listen ${port} ${opts};
-    listen [::]:${port} ${opts};
+${listen}
     server_name ${name};
     ssl_certificate ${cert};
     ssl_certificate_key ${key};
@@ -939,7 +1085,7 @@ ${hsts}
     client_max_body_size 1100m;
 
     location / {
-        proxy_pass http://${PANEL_UPSTREAM};
+        proxy_pass http://${upstream};
         proxy_http_version 1.1;
         # \$http_host keeps the port: the panel compares it with the Origin header (CSRF).
         proxy_set_header Host \$http_host;
@@ -957,7 +1103,7 @@ ${hsts}
     # (MaxBakBytes), everything else stays at 1100m.
     location ~ ^/sites/[0-9]+/import/(db|pg)\$ {
         client_max_body_size 10300m;
-        proxy_pass http://${PANEL_UPSTREAM};
+        proxy_pass http://${upstream};
         proxy_http_version 1.1;
         proxy_set_header Host \$http_host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -1466,8 +1612,7 @@ CONF
   [[ -n $tls ]] || return 0
   cat <<CONF
 server {
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
+$(tls_listen 443)
     server_name $tls;
     ssl_certificate /etc/letsencrypt/live/${MAIL_CERT_NAME}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${MAIL_CERT_NAME}/privkey.pem;
@@ -1568,8 +1713,7 @@ CONF
       443)
         cat <<CONF
 server {
-    listen 443 ssl http2 default_server;
-    listen [::]:443 ssl http2 default_server;
+$(tls_listen 443 default_server)
     server_name _;
     ssl_reject_handshake on;
 ${HP_TLS_PROFILE}

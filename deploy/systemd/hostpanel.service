@@ -33,6 +33,13 @@ ProtectClock=true
 LockPersonality=true
 RestrictRealtime=true
 RestrictNamespaces=false
+# The panel's unix socket lives here (config.DefaultSocket). systemd creates
+# the directory for the hostpanel user on every start (and removes it on stop);
+# root then hands its group to www-data: nginx can reach the socket, site
+# users can neither connect nor put a socket of their own in its place.
+RuntimeDirectory=hostpanel
+RuntimeDirectoryMode=2750
+ExecStartPre=+/usr/bin/chgrp www-data /run/hostpanel
 StateDirectory=hostpanel
 StateDirectoryMode=0750
 LogsDirectory=hostpanel

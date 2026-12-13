@@ -342,12 +342,16 @@ case $action in
     user=$(stat -c %U "$dir")
     [[ $user == "$expected_user" ]] || die "site dizini sahibi beklenen kullanıcı değil"
     rel=$dir/releases/$release
-    [[ ! -e $rel ]] || die "sürüm zaten var: ${release}"
-    stage=$dir/releases/.restore-$release
-    rm -rf --one-file-system -- "$stage"
-    install -d -o "$user" -g www-data -m 2750 "$stage"
-    trap 'rm -rf --one-file-system -- "$stage"' EXIT
+    [[ ! -e $rel && ! -L $rel ]] || die "sürüm zaten var: ${release}"
+    # The site user owns $dir and can replace releases/ or the stage name with
+    # a symlink at any time: root never creates, chowns or removes a path in
+    # there by name. The stage is made and cleaned up by the site user (plain
+    # mkdir fails on an existing entry; releases/ is setgid www-data).
     as_user() { runuser -u "$user" -- "$@"; }
+    stage=$dir/releases/.restore-$release
+    as_user rm -rf --one-file-system -- "$stage"
+    (umask 027 && as_user mkdir -- "$stage") || die "geçici dizin oluşturulamadı"
+    trap 'as_user rm -rf --one-file-system -- "$stage"' EXIT
 
     log "arşiv açılıyor ($(du -h "$archive" | cut -f1))…"
     # root opens the file; tar itself runs as the site user.

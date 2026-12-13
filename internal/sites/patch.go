@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -21,6 +22,7 @@ type PatchOffer struct {
 	From, To    string
 	ToInstalled bool    // the new patch is already on the server
 	Sites       []int64 // sites still on From
+	Distro      bool    // PHP: the Ubuntu release now ships another X.Y (minor change)
 }
 
 // Channel is the release line a version belongs to: .NET "10.0", Node "24".
@@ -59,11 +61,18 @@ func (s *Service) PatchOffers(ctx context.Context) []PatchOffer {
 			continue
 		}
 		installed, err := prov.InstalledVersions(ctx)
-		if err != nil || len(installed) == 0 {
+		if err != nil {
 			continue
 		}
 		avail, err := prov.AvailableVersions(ctx)
 		if err != nil {
+			continue
+		}
+		if src == "php-ubuntu" {
+			out = append(out, distroOffers(def, all, installed, avail)...)
+			continue
+		}
+		if len(installed) == 0 {
 			continue
 		}
 		for _, v := range installed {
@@ -92,6 +101,47 @@ func (s *Service) PatchOffers(ctx context.Context) []PatchOffer {
 	return out
 }
 
+// distroOffers: after a release upgrade (Ubuntu 24.04 → 26.04) the archive
+// has another PHP (8.3 → 8.5) and the old one is gone or about to go; sites
+// still on an older X.Y are offered a move to the release's version. Unlike
+// .NET/Node patches this is a minor version change, so the page says so.
+func distroOffers(def *runtimes.Definition, all []Site, installed []string, avail []runtimes.Available) []PatchOffer {
+	if len(avail) != 1 {
+		return nil
+	}
+	to := avail[0].Version
+	byVer := map[string][]int64{}
+	var vers []string
+	for _, st := range all {
+		if st.RuntimeID == def.ID && st.RuntimeVersion != to && newer(to, st.RuntimeVersion) {
+			if _, ok := byVer[st.RuntimeVersion]; !ok {
+				vers = append(vers, st.RuntimeVersion)
+			}
+			byVer[st.RuntimeVersion] = append(byVer[st.RuntimeVersion], st.ID)
+		}
+	}
+	runtimes.SortVersions(vers)
+	var out []PatchOffer
+	for _, v := range vers {
+		out = append(out, PatchOffer{Runtime: def.ID, Name: def.DisplayName, From: v, To: to,
+			ToInstalled: slices.Contains(installed, to), Sites: byVer[v], Distro: true})
+	}
+	return out
+}
+
+// validPatch: .NET/Node — X.Y.Z, same line, newer; PHP — X.Y, the target is
+// the release's own PHP (runtimes.DistroPHP) and newer.
+func validPatch(src, from, to string) bool {
+	if src == "php-ubuntu" {
+		d, err := runtimes.DistroPHP()
+		return err == nil && to == d && phpVerRe.MatchString(from) && newer(to, from)
+	}
+	return runtimes.IsSemver(from) && runtimes.IsSemver(to) &&
+		Channel(src, from) != "" && Channel(src, from) == Channel(src, to) && newer(to, from)
+}
+
+var phpVerRe = regexp.MustCompile(`^8\.[0-9]$`)
+
 // SubmitPatch queues "install the patch and move the sites".
 func (s *Service) SubmitPatch(ctx context.Context, runtimeID, from, to string) (int64, error) {
 	var offer *PatchOffer
@@ -114,13 +164,12 @@ func (s *Service) jobPatch(ctx context.Context, l *jobs.Log, p map[string]any) e
 	from, _ := p["from"].(string)
 	to, _ := p["to"].(string)
 	prov, ok := s.Runtimes.Get(id)
-	if !ok || !runtimes.IsSemver(from) || !runtimes.IsSemver(to) {
+	if !ok {
 		return errors.New("geçersiz altyapı ya da sürüm")
 	}
 	def := prov.Def()
-	src := def.Versions.Available
-	if Channel(src, from) == "" || Channel(src, from) != Channel(src, to) || !newer(to, from) {
-		return errors.New("yalnızca aynı sürüm hattındaki daha yeni bir yama kurulabilir")
+	if !validPatch(def.Versions.Available, from, to) {
+		return errors.New("yalnızca aynı sürüm hattındaki daha yeni bir yama (PHP: dağıtımın sürümü) kurulabilir")
 	}
 	installed, _ := prov.InstalledVersions(ctx)
 	if !slices.Contains(installed, to) {

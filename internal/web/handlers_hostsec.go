@@ -40,14 +40,19 @@ func (s *Server) requireRecent(h http.HandlerFunc) http.Handler {
 			h(w, r)
 			return
 		}
-		target := "/reauth?next=" + url.QueryEscape(reauthNext(r))
-		if isHX(r) {
-			w.Header().Set("HX-Redirect", target)
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		http.Redirect(w, r, target, http.StatusSeeOther)
+		redirectReauth(w, r)
 	})
+}
+
+// redirectReauth sends a non-elevated request to /reauth (and back afterwards).
+func redirectReauth(w http.ResponseWriter, r *http.Request) {
+	target := "/reauth?next=" + url.QueryEscape(reauthNext(r))
+	if isHX(r) {
+		w.Header().Set("HX-Redirect", target)
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 // reauthNext is where to go after /reauth: the page itself for GET, the page
@@ -107,7 +112,13 @@ func (s *Server) reauthSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	var ok bool
 	if u.TOTPEnabled {
+		if s.factorLimited(ctx, ip) {
+			s.render(w, r, http.StatusTooManyRequests, "reauth", "layout", Page{Title: "Kimlik doğrulama", Data: d,
+				Error: "Çok fazla hatalı doğrulama kodu. 15 dakika sonra tekrar deneyin."})
+			return
+		}
 		_, ok = s.Auth.VerifySecondFactor(ctx, u, r.PostFormValue("code"))
+		s.factorResult(ctx, ok)
 	} else {
 		_, ok = s.Auth.CheckPassword(ctx, u.Username, r.PostFormValue("password"))
 	}
@@ -727,4 +738,30 @@ func (s *Server) f2bUnban(w http.ResponseWriter, r *http.Request) {
 
 func init() {
 	funcs["rootLabel"] = hostsec.RootLabel
+}
+
+// factorLimited reports whether the account-wide second-factor failure limit
+// (any source address) is reached; the attempt is then refused unverified.
+func (s *Server) factorLimited(ctx context.Context, ip string) bool {
+	if err := s.Auth.CheckFactorRate(ctx); err != nil {
+		s.writeAuthLog("login blocked", ip, "factor_limit")
+		return true
+	}
+	return false
+}
+
+// factorResult counts a second-factor check for the account and raises one
+// security alert when the failure that reaches the limit is recorded (several
+// addresses guessing codes means the password or a session is known).
+func (s *Server) factorResult(ctx context.Context, ok bool) {
+	s.Auth.RecordFactorAttempt(ctx, ok)
+	if ok || s.Notify == nil {
+		return
+	}
+	if s.Auth.CheckFactorRate(ctx) != nil {
+		s.Notify.Send(ctx, notify.Event{Kind: notify.KindSecurity, Key: "security:factor-limit",
+			Title: "İki adımlı doğrulama kodu çok kez hatalı girildi",
+			Text: "Son 15 dakikada farklı adreslerden de olsa " + strconv.Itoa(auth.MaxFactorFailures) +
+				" hatalı kod girildi; 2FA doğrulaması 15 dk kilitlendi.\nŞifreniz ya da bir oturumunuz başkasının elinde olabilir: şifreyi değiştirin ve diğer oturumları kapatın."})
+	}
 }

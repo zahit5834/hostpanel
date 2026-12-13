@@ -24,7 +24,8 @@ owner_check() {
   [[ -d $dir ]] || die "site dizini yok: ${dir}"
   [[ $(stat -c %U "$dir") == "$user" ]] || die "site dizini sahibi beklenen kullanıcı değil"
   [[ ! -L $dir/.home ]] || die "${dir}/.home symlink olamaz"
-  [[ -d $dir/.home ]] || install -d -o "$user" -g "$user" -m 0700 "$dir/.home"
+  # Created by the site user: root never makes a path inside the site tree by name.
+  [[ -d $dir/.home ]] || runuser -u "$user" -- mkdir -m 0700 -- "$dir/.home" || die "${dir}/.home oluşturulamadı"
 }
 
 keydir() {
@@ -127,7 +128,7 @@ case $action in
 
     build="$dir/build"
     [[ ! -L $build ]] || die "${build} symlink olamaz"
-    [[ -d $build ]] || install -d -o "$user" -g www-data -m 2750 "$build"
+    [[ -d $build ]] || (umask 027 && as_user mkdir -- "$build") || die "${build} oluşturulamadı"
     out="$build/$release"
     [[ ! -e $out ]] || die "derleme dizini zaten var: ${release}"
     as_user mkdir "$out"
@@ -168,7 +169,7 @@ case $action in
     rel="$dir/releases/$release"
     [[ ! -e $rel ]] || die "sürüm zaten var: ${release}"
     runuser -u "$user" -- mv -T -- "$src" "$rel"
-    [[ $src == "$work" ]] || rm -rf --one-file-system -- "$work"
+    [[ $src == "$work" ]] || as_user rm -rf --one-file-system -- "$work"
     [[ -d $rel && ! -L $rel ]] || die "sürüm dizini oluşturulamadı"
     finalize_release "$dir" "$user" "$rel" "$@"
     ;;
@@ -177,7 +178,10 @@ case $action in
     [[ $# -eq 3 ]] || die "kullanım: $(basename "$0") clean <domain> <release>"
     dir=$(site_dir "$2")
     validate_release "$3"
+    [[ -d $dir ]] || exit 0
+    user=$(stat -c %U "$dir")
+    validate_site_user "$user"
     [[ ! -L $dir/build ]] || die "${dir}/build symlink olamaz"
-    rm -rf --one-file-system -- "$dir/build/$3"
+    runuser -u "$user" -- rm -rf --one-file-system -- "$dir/build/$3"
     ;;
 esac

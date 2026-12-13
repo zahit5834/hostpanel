@@ -14,12 +14,23 @@ import (
 // DefaultRepo is the GitHub repository releases are published to.
 const DefaultRepo = "zahit5834/hostpanel"
 
+// DefaultSocket is the panel's unix socket. Its directory is the service's
+// RuntimeDirectory (hostpanel:www-data 2750): only the panel can create the
+// socket and only nginx (www-data) can reach it. Unlike 127.0.0.1:8090, a site
+// user can neither claim it while the panel is down nor connect to it.
+const DefaultSocket = "/run/hostpanel/panel.sock"
+
+// SocketMarker is created by root (hp-update.sh panel-socket) once nginx
+// proxies to the socket; from then on the panel stops listening on TCP.
+const SocketMarker = "/etc/hostpanel/panel-socket"
+
 // DefaultPath is where the production config file lives.
 const DefaultPath = "/etc/hostpanel/config.yaml"
 
 // Config holds all runtime settings. Zero values are filled by Defaults/DevDefaults.
 type Config struct {
-	Listen        string `yaml:"listen"`         // e.g. 127.0.0.1:8090
+	Listen        string `yaml:"listen"`         // e.g. 127.0.0.1:8090 (dev; prod until nginx uses Socket)
+	Socket        string `yaml:"socket"`         // unix socket nginx proxies to (prod); "" = TCP only
 	DataDir       string `yaml:"data_dir"`       // SQLite lives here
 	LogDir        string `yaml:"log_dir"`        // panel.log, auth.log, jobs/
 	RootLogDir    string `yaml:"root_log_dir"`   // logs written by root helpers (root:hostpanel 0750)
@@ -44,6 +55,7 @@ type Config struct {
 func Defaults() Config {
 	return Config{
 		Listen:        "127.0.0.1:8090",
+		Socket:        DefaultSocket,
 		DataDir:       "/var/lib/hostpanel",
 		LogDir:        "/var/log/hostpanel",
 		RootLogDir:    "/var/log/hostpanel-root",
@@ -109,6 +121,9 @@ func Load(path string, base Config) (Config, error) {
 	}
 	if cfg.PanelIPPort < 0 || cfg.PanelIPPort > 65535 || (cfg.PanelIPPort != 0 && cfg.PanelIPPort == cfg.PanelPort) {
 		return cfg, fmt.Errorf("config: geçersiz panel_ip_port %d", cfg.PanelIPPort)
+	}
+	if cfg.Socket != "" && !filepath.IsAbs(cfg.Socket) {
+		return cfg, fmt.Errorf("config: socket mutlak yol olmalı: %q", cfg.Socket)
 	}
 	if cfg.PanelDomain != "" && !domainRe.MatchString(cfg.PanelDomain) {
 		return cfg, fmt.Errorf("config: geçersiz panel_domain %q", cfg.PanelDomain)

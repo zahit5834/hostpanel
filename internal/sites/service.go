@@ -339,9 +339,48 @@ func (s *Service) installUnit(ctx context.Context, w io.Writer, site Site) error
 	if err != nil {
 		return err
 	}
+	port := 0 // php-fpm listens on a unix socket
+	if prov.Def().Type == runtimes.TypeProxy {
+		port = site.Port
+	}
 	args := []string{"install", site.Domain, site.ShortName, prov.Def().SystemdTemplate,
-		strconv.Itoa(site.MemoryMaxMB), strconv.Itoa(site.CPUQuotaPct), "--"}
+		strconv.Itoa(site.MemoryMaxMB), strconv.Itoa(site.CPUQuotaPct), strconv.Itoa(port), "--"}
 	return s.helper(ctx, w, nil, nil, "hp-site-unit.sh", append(args, argv...)...)
+}
+
+// UnitRev is the revision of the site unit template (hp-site-unit.sh);
+// RefreshUnits re-renders every site's unit once when it changes. 1: port
+// restrictions (SocketBindAllow/Deny) where systemd supports them.
+const UnitRev = "1"
+
+// RefreshUnits re-renders the systemd unit of every site that has one. It
+// does not restart them: systemd applies unit changes such as SocketBind
+// rules to running services on daemon-reload. Returns the number refreshed.
+func (s *Service) RefreshUnits(ctx context.Context) (int, error) {
+	all, err := s.Store.List(ctx, 0)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for _, site := range all {
+		if site.Status == StatusProvisioning {
+			continue
+		}
+		prov, err := s.provider(site)
+		if err != nil || !prov.Def().HasUnit() {
+			continue
+		}
+		unlock := s.lock(site.ID)
+		err = s.installUnit(ctx, nil, site)
+		unlock()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", site.Domain, err))
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
 }
 
 // applyNginx renders and installs the site's nginx config for mode.
@@ -366,6 +405,7 @@ func (s *Service) ApplyNginx(ctx context.Context, w io.Writer, site Site) error 
 
 func (s *Service) nginxData(ctx context.Context, site Site, def *runtimes.Definition, mode string) NginxData {
 	d := NginxDataFor(site, def, mode, s.TemplatesDir)
+	d.H2Directive = nginxH2Directive(ctx, s.Probe)
 	if probeTokenRe.MatchString(s.ProbeToken) {
 		d.ProbeToken = s.ProbeToken
 	}

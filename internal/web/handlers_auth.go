@@ -114,12 +114,18 @@ func (s *Server) mfaSubmit(w http.ResponseWriter, r *http.Request) {
 	if s.rateLimited(w, r, "login_2fa") {
 		return
 	}
+	if s.factorLimited(r.Context(), clientIP(r)) {
+		s.render(w, r, http.StatusTooManyRequests, "login_2fa", "layout",
+			Page{Title: "Giriş", Error: "Çok fazla hatalı doğrulama kodu. 15 dakika sonra tekrar deneyin."})
+		return
+	}
 	u, err := s.Auth.Admin(r.Context())
 	if err != nil {
 		http.Error(w, "Hesap bulunamadı", http.StatusInternalServerError)
 		return
 	}
 	usedRecovery, ok := s.Auth.VerifySecondFactor(r.Context(), u, r.PostFormValue("code"))
+	s.factorResult(r.Context(), ok)
 	if !ok {
 		s.loginFail(w, r, "login_2fa", "totp", "Doğrulama kodu hatalı.")
 		return

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -30,6 +31,34 @@ var installVersionRe = regexp.MustCompile(`^\d{1,3}\.\d{1,3}(\.\d{1,4})?$`)
 // ValidInstallVersion: X.Y.Z, or X.Y for runtimes versioned by distribution
 // package (PHP 8.3). hp-runtime.sh applies the same rule.
 func ValidInstallVersion(v string) bool { return installVersionRe.MatchString(v) }
+
+// OSRelease is read for the distribution's PHP version (tests substitute it).
+var OSRelease = "/etc/os-release"
+
+// DistroPHP returns the PHP X.Y of the Ubuntu release's archive, the only PHP
+// the panel installs (24.04: 8.3, 26.04: 8.5). runtimes/php.sh applies the
+// same table (lib.sh distro_php_version).
+func DistroPHP() (string, error) {
+	b, err := os.ReadFile(OSRelease)
+	if err != nil {
+		return "", err
+	}
+	vals := map[string]string{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(l), "="); ok {
+			vals[k] = strings.Trim(v, `"'`)
+		}
+	}
+	if vals["ID"] == "ubuntu" {
+		switch vals["VERSION_ID"] {
+		case "24.04":
+			return "8.3", nil
+		case "26.04":
+			return "8.5", nil
+		}
+	}
+	return "", fmt.Errorf("PHP yalnızca Ubuntu 24.04 ve 26.04 deposundan kurulur (bu sistem: %s %s)", vals["ID"], vals["VERSION_ID"])
+}
 
 // remoteCache fetches version metadata on demand and caches it for an hour.
 // Nothing is fetched until a page asks, so idle cost is zero.
@@ -64,8 +93,12 @@ func (c *remoteCache) get(ctx context.Context, source string) ([]Available, erro
 	}
 	c.mu.Unlock()
 	if source == "php-ubuntu" {
-		// The only PHP is the one in the Ubuntu 24.04 archive.
-		return []Available{{Version: "8.3", Label: "Ubuntu deposu"}}, nil
+		// The only PHP is the one in this Ubuntu release's archive.
+		v, err := DistroPHP()
+		if err != nil {
+			return nil, err
+		}
+		return []Available{{Version: v, Label: "Ubuntu deposu"}}, nil
 	}
 	url, ok := c.urls[source]
 	if !ok {

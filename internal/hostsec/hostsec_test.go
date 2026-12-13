@@ -84,6 +84,11 @@ func TestParseAccepted(t *testing.T) {
 	if l := LastKeyLogin(got); l.FP != edFP {
 		t.Fatalf("last key login %+v", l)
 	}
+	// OpenSSH 10 (Ubuntu 26.04) logs from the per-connection sshd-session.
+	s10 := ParseAccepted([]string{"2026-12-13T09:00:00.000000+00:00 srv1 sshd-session[4242]: Accepted publickey for ubuntu from 203.0.113.11 port 50000 ssh2: ED25519 " + edFP})
+	if len(s10) != 1 || s10[0].FP != edFP || s10[0].IP != "203.0.113.11" {
+		t.Fatalf("sshd-session: %+v", s10)
+	}
 	if _, ok := LoginSince(got, got[0].Time.Add(time.Second)); ok {
 		t.Fatal("password login counted as a new key session")
 	}

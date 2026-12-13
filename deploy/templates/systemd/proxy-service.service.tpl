@@ -37,6 +37,9 @@ RestrictSUIDSGID=true
 LockPersonality=true
 ReadWritePaths={{rwpath}}
 UMask=0027
+# Ports (systemd with BPF, Ubuntu 26.04+): only the site's own upstream port;
+# other sites' ports, SQL Server/PostgreSQL and the panel's ports stay off limits.
+{{socketbind}}
 
 [Install]
 WantedBy=multi-user.target

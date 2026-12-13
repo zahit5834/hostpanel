@@ -303,6 +303,14 @@ func (s *Server) siteDetail(w http.ResponseWriter, r *http.Request) {
 	if !siteTabs[tab] {
 		tab = "overview"
 	}
+	// Env values are secrets (DB connection strings with passwords): showing
+	// them is a reveal like "Bağlantı bilgisini göster" and needs a recent proof.
+	if tab == "env" {
+		if se := sessionFrom(r); se == nil || !se.Elevated(time.Now()) {
+			redirectReauth(w, r)
+			return
+		}
+	}
 	notice := ""
 	if tab == "cron" && r.URL.Query().Get("started") == "1" {
 		notice = "Cron başlatıldı; sonucu “Son çalışmalar” listesinde görünür (sayfayı yenileyin)."

@@ -96,6 +96,33 @@ func (b *Box) Open(sealed string) ([]byte, error) {
 	return pt, nil
 }
 
+// SealAAD is Seal with associated data: the value opens only with the same
+// aad (binds a secret to its owner, e.g. a site and key name).
+func (b *Box) SealAAD(plaintext, aad []byte) (string, error) {
+	nonce := make([]byte, b.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(b.aead.Seal(nonce, nonce, plaintext, aad)), nil
+}
+
+// OpenAAD reverses SealAAD.
+func (b *Box) OpenAAD(sealed string, aad []byte) ([]byte, error) {
+	raw, err := base64.StdEncoding.DecodeString(sealed)
+	if err != nil {
+		return nil, fmt.Errorf("decode secret: %w", err)
+	}
+	ns := b.aead.NonceSize()
+	if len(raw) < ns+b.aead.Overhead() {
+		return nil, errors.New("secret too short")
+	}
+	pt, err := b.aead.Open(nil, raw[:ns], raw[ns:], aad)
+	if err != nil {
+		return nil, errors.New("secret authentication failed")
+	}
+	return pt, nil
+}
+
 // SealString is a convenience wrapper.
 func (b *Box) SealString(s string) (string, error) { return b.Seal([]byte(s)) }
 

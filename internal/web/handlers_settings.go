@@ -53,7 +53,11 @@ func (s *Server) securityPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	d, _ := s.securityData(r)
 	cur, next, confirm := r.PostFormValue("current"), r.PostFormValue("new"), r.PostFormValue("confirm")
+	if s.settingsRateLimited(w, r, d) {
+		return
+	}
 	if _, ok := s.Auth.CheckPassword(r.Context(), d.Username, cur); !ok {
+		s.settingsAuthFailed(r, "password_change")
 		s.Activity.Record(r.Context(), logs.Entry{Action: "settings.password", Status: logs.StatusFailed, Error: "mevcut şifre hatalı"}, nil)
 		s.renderSecurity(w, r, http.StatusBadRequest, d, "Mevcut şifre hatalı.", "")
 		return
@@ -71,6 +75,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Activity.Record(r.Context(), logs.Entry{Action: "settings.password", Summary: "Admin şifresi değiştirildi"}, nil)
+	s.securityAlert(r, "Panel şifresi değiştirildi", "Ayarlar → Güvenlik'ten değiştirildi; diğer tüm oturumlar kapatıldı.")
 	// All sessions were revoked; issue a new one for this browser.
 	tok, err := s.Auth.CreateSession(r.Context(), auth.AdminID, auth.StageFull, clientIP(r), r.UserAgent())
 	if err == nil {
@@ -103,6 +108,7 @@ func (s *Server) totpEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Activity.Record(r.Context(), logs.Entry{Action: "settings.2fa.enable", Summary: "İki adımlı doğrulama etkinleştirildi"}, nil)
+	s.securityAlert(r, "Panelde iki adımlı doğrulama etkinleştirildi", "Ayarlar → Güvenlik'ten yeni bir doğrulayıcı uygulaması bağlandı; eski kurtarma kodları geçersiz.")
 	d, _ = s.securityData(r)
 	d.RecoveryCodes = codes
 	s.renderSecurity(w, r, http.StatusOK, d, "", "İki adımlı doğrulama etkin. Kurtarma kodlarını güvenli bir yere kaydedin; tekrar gösterilmeyecek.")
@@ -111,11 +117,22 @@ func (s *Server) totpEnable(w http.ResponseWriter, r *http.Request) {
 func (s *Server) totpDisable(w http.ResponseWriter, r *http.Request) {
 	d, _ := s.securityData(r)
 	u, _ := s.Auth.Admin(r.Context())
+	if s.settingsRateLimited(w, r, d) {
+		return
+	}
 	if _, ok := s.Auth.CheckPassword(r.Context(), u.Username, r.PostFormValue("password")); !ok {
+		s.settingsAuthFailed(r, "2fa_disable")
 		s.renderSecurity(w, r, http.StatusBadRequest, d, "Şifre hatalı.", "")
 		return
 	}
-	if _, ok := s.Auth.VerifySecondFactor(r.Context(), u, r.PostFormValue("code")); !ok {
+	if s.factorLimited(r.Context(), clientIP(r)) {
+		s.renderSecurity(w, r, http.StatusTooManyRequests, d, "Çok fazla hatalı doğrulama kodu. 15 dakika sonra tekrar deneyin.", "")
+		return
+	}
+	_, ok := s.Auth.VerifySecondFactor(r.Context(), u, r.PostFormValue("code"))
+	s.factorResult(r.Context(), ok)
+	if !ok {
+		s.settingsAuthFailed(r, "2fa_disable")
 		s.renderSecurity(w, r, http.StatusBadRequest, d, "Doğrulama kodu hatalı.", "")
 		return
 	}
@@ -140,6 +157,7 @@ func (s *Server) recoveryRegenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Activity.Record(r.Context(), logs.Entry{Action: "settings.2fa.recovery", Summary: "Kurtarma kodları yenilendi"}, nil)
+	s.securityAlert(r, "Panelde kurtarma kodları yenilendi", "Ayarlar → Güvenlik'ten yenilendi; eski kodlar geçersiz.")
 	d.RecoveryCodes = codes
 	d.RecoveryLeft = len(codes)
 	s.renderSecurity(w, r, http.StatusOK, d, "", "Yeni kurtarma kodları oluşturuldu; eskiler geçersiz.")
@@ -196,4 +214,23 @@ func simpleDiff(before, after string) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+// settingsRateLimited applies the login rate limit to password checks on the
+// settings page, so a session holder cannot guess the password there without
+// limit (failures count like failed logins and reach the fail2ban jail).
+func (s *Server) settingsRateLimited(w http.ResponseWriter, r *http.Request, d securityData) bool {
+	ip := clientIP(r)
+	if err := s.Auth.CheckRate(r.Context(), ip); err != nil {
+		s.writeAuthLog("login blocked", ip, "rate_limited")
+		s.renderSecurity(w, r, http.StatusTooManyRequests, d, "Çok fazla başarısız deneme. 15 dakika sonra tekrar deneyin.", "")
+		return true
+	}
+	return false
+}
+
+func (s *Server) settingsAuthFailed(r *http.Request, reason string) {
+	ip := clientIP(r)
+	s.Auth.RecordAttempt(r.Context(), ip, false)
+	s.writeAuthLog("login failed", ip, reason)
 }

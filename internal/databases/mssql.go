@@ -57,6 +57,9 @@ func (m *MSSQL) open() (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The certificate proves nothing (self-signed, not verified): before any
+	// byte is sent, make sure the loopback port belongs to SQL Server.
+	c.Dialer = newPeerDialer()
 	d := sql.OpenDB(c)
 	d.SetMaxOpenConns(1)
 	d.SetMaxIdleConns(0)

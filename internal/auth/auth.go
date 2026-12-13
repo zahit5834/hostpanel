@@ -44,6 +44,17 @@ const (
 	FailureWindow = 15 * time.Minute
 )
 
+// Second-factor failures are also counted per account, whatever the source
+// address: a per-IP limit alone lets an attacker holding the password (or a
+// session for /reauth) spread TOTP guesses over many addresses (an IPv6 /64).
+// 10 per 15 min keeps a 6-digit code out of reach (~1 in 100k per day) and
+// lets a legitimate admin retry a few typos. Recorded in login_attempts under
+// a key that is not an IP.
+const (
+	AccountFactorKey  = "account:2fa"
+	MaxFactorFailures = 10
+)
+
 // Session stages.
 const (
 	StageFull = "full"
@@ -158,12 +169,28 @@ var dummyHash = sync.OnceValue(func() string {
 // CheckRate returns ErrRateLimited when ip has too many recent failures.
 // Counting from the DB (indexed) keeps no in-memory state and survives restarts.
 func (s *Service) CheckRate(ctx context.Context, ip string) error {
+	return s.checkFailures(ctx, ip, MaxFailures)
+}
+
+// CheckFactorRate returns ErrRateLimited when the account has too many recent
+// second-factor failures (from any address).
+func (s *Service) CheckFactorRate(ctx context.Context) error {
+	return s.checkFailures(ctx, AccountFactorKey, MaxFactorFailures)
+}
+
+// RecordFactorAttempt counts a second-factor result for the account; a
+// success clears the account's failures.
+func (s *Service) RecordFactorAttempt(ctx context.Context, success bool) {
+	s.RecordAttempt(ctx, AccountFactorKey, success)
+}
+
+func (s *Service) checkFailures(ctx context.Context, key string, max int) error {
 	var n int
 	since := time.Now().Add(-FailureWindow).Unix()
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM login_attempts WHERE ip=? AND success=0 AND ts>?`, ip, since).Scan(&n); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM login_attempts WHERE ip=? AND success=0 AND ts>?`, key, since).Scan(&n); err != nil {
 		return err
 	}
-	if n >= MaxFailures {
+	if n >= max {
 		return ErrRateLimited
 	}
 	return nil
@@ -305,7 +332,7 @@ type Attempt struct {
 // RecentAttempts returns the newest login attempts (failures are kept for a
 // day, successes for 180 days).
 func (s *Service) RecentAttempts(ctx context.Context, limit int) ([]Attempt, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT ts, ip, success FROM login_attempts ORDER BY ts DESC, id DESC LIMIT ?`, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT ts, ip, success FROM login_attempts WHERE ip<>? ORDER BY ts DESC, id DESC LIMIT ?`, AccountFactorKey, limit)
 	if err != nil {
 		return nil, err
 	}

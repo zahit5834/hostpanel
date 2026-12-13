@@ -445,6 +445,10 @@ mem_pct={{.MemPerc}}' "$NAME"
     if [[ $2 == create ]]; then
       ! mail_has_account "$ACC" "$1" || die "hesap zaten var: $1"
       ! mail_has_alias "$VIRT" "$1" || die "bu adres bir yönlendirme: $1"
+      # A Maildir left by a failed deletion would hand the old mail to the
+      # new holder of the address (maybe another customer).
+      md=$DATA/${1#*@}/${1%%@*}
+      [[ ! -e $md && ! -L $md ]] || die "bu adresin eski posta dizini duruyor (yarım kalmış silme): önce silme işini yeniden deneyin"
     else
       mail_has_account "$ACC" "$1" || die "hesap yok: $1"
     fi
@@ -458,16 +462,22 @@ mem_pct={{.MemPerc}}' "$NAME"
     validate_mail_addr "$1"
     addr=$1 local=${1%%@*} domain=${1#*@}
     lock
-    mail_has_account "$ACC" "$addr" || die "hesap yok: $addr"
-    (($(mail_account_count "$ACC") > 1)) || die "son hesap silinemez (posta sunucusu en az bir hesap ister)"
-    mail_account_del "$ACC" "$VIRT" "$QUOTA" "$addr"
-    mail_catchall_sync "$ACC" "$VIRT"
-    for m in "$SUSP_MAP" "$BLOCK_MAP"; do
-      if [[ -f $m ]]; then mail_map_set "$m" "$addr" off; fi
-    done
-    flock -u 9
-    log "hesap silindi: $addr (yeni posta kabul edilmiyor)"
     md=$DATA/$domain/$local
+    if mail_has_account "$ACC" "$addr"; then
+      (($(mail_account_count "$ACC") > 1)) || die "son hesap silinemez (posta sunucusu en az bir hesap ister)"
+      mail_account_del "$ACC" "$VIRT" "$QUOTA" "$addr"
+      mail_catchall_sync "$ACC" "$VIRT"
+      for m in "$SUSP_MAP" "$BLOCK_MAP"; do
+        if [[ -f $m ]]; then mail_map_set "$m" "$addr" off; fi
+      done
+      log "hesap silindi: $addr (yeni posta kabul edilmiyor)"
+    elif [[ -e $md || -L $md ]]; then
+      # Retry of a deletion whose archive step failed: finish it.
+      log "hesap zaten silinmiş; kalan posta dizini arşivlenecek: $addr"
+    else
+      die "hesap yok: $addr"
+    fi
+    flock -u 9
     if [[ -e $md || -L $md ]]; then
       [[ -d $md && ! -L $md && ! -L $DATA/$domain ]] || die "beklenmeyen posta dizini: $md"
       install -d -o root -g root -m 0700 "$BACKUP_ROOT" "$MAIL_BACKUP"
@@ -475,7 +485,10 @@ mem_pct={{.MemPerc}}' "$NAME"
       log "postalar arşivleniyor ($(du -sh "$md" | cut -f1))…"
       rc=0
       "${LOW[@]}" tar --zstd -cf "$arc" --numeric-owner -C "$DATA/$domain" "$local" || rc=$?
-      tar_ok "$rc" || die "arşiv alınamadı; posta dizini silinmedi: $md"
+      tar_ok "$rc" || {
+        rm -f -- "$arc"
+        die "arşiv alınamadı; posta dizini silinmedi: $md (yer açıp işi yeniden deneyin)"
+      }
       chmod 0600 "$arc"
       rm -rf --one-file-system -- "$md"
       log "arşiv: $arc"
@@ -625,6 +638,11 @@ mem_pct={{.MemPerc}}' "$NAME"
     validate_domain "$1"
     lock
     ! mail_domain_used "$ACC" "$VIRT" "$1" || die "alan adında posta kutusu ya da yönlendirme var: $1"
+    # Leftover Maildirs (a failed deletion) would go to whoever gets the
+    # domain next; they must be archived first (retry the deletion).
+    if [[ -d $DATA/$1 && ! -L $DATA/$1 ]] && [[ -n $(find "$DATA/$1" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
+      die "alan adının posta dizininde silinmemiş kutular var ($DATA/$1): önce kutu silme işini yeniden deneyin"
+    fi
     keys=()
     for f in "$DKIM_DIR/$1-$SELECTOR".private "$DKIM_DIR/$1-$SELECTOR".public.dns.txt "$DKIM_DIR/$1-$SELECTOR".public.txt; do
       if [[ -f $f && ! -L $f ]]; then keys+=("${f#"$CONF"/}"); fi

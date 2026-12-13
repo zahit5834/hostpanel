@@ -19,15 +19,22 @@ case $action in
     if [[ -e $dir ]]; then
       [[ $(stat -c %U "$dir") == "$user" ]] || die "dizin zaten var ve başka kullanıcıya ait: ${dir}"
     fi
-    for d in "$dir" "$dir/releases" "$dir/shared" "$dir/logs"; do
-      install -d -o "$user" -g www-data -m 2750 "$d"
+    # Only the site root is made by root (its parent is root-owned); every
+    # entry inside it is created by the site user, who owns the tree and could
+    # otherwise swap a name for a symlink between root's check and use.
+    [[ -e $dir ]] || install -d -o "$user" -g www-data -m 2750 "$dir"
+    [[ -d $dir && ! -L $dir ]] || die "site dizini oluşturulamadı: ${dir}"
+    for d in "$dir/releases" "$dir/shared" "$dir/logs"; do
+      site_user_dir "$user" "$d" 2750
     done
     ph="$dir/releases/00000000-000000"
-    install -d -o "$user" -g www-data -m 2750 "$ph"
-    install -o "$user" -g www-data -m 0640 "$HP_TEMPLATES/pages/coming-soon.html" "$ph/index.html"
-    if [[ ! -e $dir/current ]]; then
-      ln -s "releases/00000000-000000" "$dir/current"
-      chown -h "$user:www-data" "$dir/current"
+    site_user_dir "$user" "$ph" 2750
+    if [[ ! -e $ph/index.html ]]; then
+      (umask 027 && runuser -u "$user" -- tee -- "$ph/index.html" >/dev/null <"$HP_TEMPLATES/pages/coming-soon.html") ||
+        die "yer tutucu sayfa yazılamadı"
+    fi
+    if [[ ! -e $dir/current && ! -L $dir/current ]]; then
+      runuser -u "$user" -- ln -s -- "releases/00000000-000000" "$dir/current"
     fi
     log "dizinler hazır: ${dir}"
     ;;

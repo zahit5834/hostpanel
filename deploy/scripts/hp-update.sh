@@ -6,6 +6,7 @@
 #   hp-update.sh run <vX.Y.Z>      same, but wait and stream the output (update.sh)
 #   hp-update.sh apply <vX.Y.Z>    the update itself (only inside hostpanel-update.service)
 #   hp-update.sh refresh-vhost     re-render the panel's nginx vhost from config.yaml
+#   hp-update.sh panel-socket      switch the vhost to the panel's unix socket (marker)
 #   hp-update.sh panel-domain set <name> <email|->   serve the panel on https://<name>
 #                                  (Let's Encrypt, port 443) + the self-signed IP entry
 #   hp-update.sh panel-domain clear                  back to the IP entry only
@@ -26,7 +27,7 @@
 {
 source "$(dirname "$(readlink -f "$0")")/lib.sh"
 require_root
-[[ $# -ge 1 ]] || die "kullanım: $(basename "$0") start|run|apply <vX.Y.Z> | refresh-vhost | panel-domain …"
+[[ $# -ge 1 ]] || die "kullanım: $(basename "$0") start|run|apply <vX.Y.Z> | refresh-vhost | panel-socket | panel-domain …"
 action=$1
 shift
 
@@ -51,14 +52,6 @@ write_status() {
     atomic_write "$STATUS" 0644 root:root
 }
 
-panel_listen() {
-  local l
-  l=$(config_value listen)
-  [[ -n $l ]] || l=$PANEL_UPSTREAM
-  [[ $l =~ ^127\.0\.0\.1:[0-9]{1,5}$ ]] || die "beklenmeyen listen adresi: ${l}"
-  printf '%s\n' "$l"
-}
-
 data_dir() {
   local d
   d=$(config_value data_dir)
@@ -70,10 +63,9 @@ data_dir() {
 # healthy VERSION — /healthz answers "ok VERSION" within 60 s and the service is
 # still active 10 s later (a crash loop would otherwise pass the first probe).
 healthy() {
-  local want="ok $1" url i body
-  url="http://$(panel_listen)/healthz"
+  local want="ok $1" i body
   for ((i = 0; i < 60; i++)); do
-    body=$(curl -fsS --max-time 3 "$url" 2>/dev/null || true)
+    body=$(panel_healthz)
     [[ $body == "$want" ]] && break
     sleep 1
   done
@@ -86,7 +78,7 @@ healthy() {
     log "health check: servis 10 sn sonra aktif değil"
     return 1
   }
-  body=$(curl -fsS --max-time 3 "$url" 2>/dev/null || true)
+  body=$(panel_healthz)
   [[ $body == "$want" ]]
 }
 
@@ -130,6 +122,9 @@ restore_rollback() {
     [[ -f $f ]] && cp -a -- "$f" "$dd/"
   done
   log "eski sürümün dosyaları ve veritabanı geri yüklendi"
+  # The vhost was rendered for the new release (maybe the unix socket): render
+  # it again with the restored scripts, which match the restored binary.
+  "$HP_OPT/scripts/hp-update.sh" refresh-vhost || log "uyarı: panel vhost yenilenemedi"
   systemctl start hostpanel
 }
 
@@ -222,6 +217,35 @@ apply() {
     echo "=== HATA: geri dönüş sonrası panel yanıt vermiyor (journalctl -u hostpanel)"
   fi
   exit 1
+}
+
+# panel_socket_enable — point nginx at the panel's unix socket (asked by the
+# panel a few minutes after its first start with both listeners). The socket
+# must answer /healthz and live in the root-made RuntimeDirectory; the marker
+# is written before the vhost (which reads it) and dropped again if nginx
+# rejects the result, so the TCP vhost stays.
+panel_socket_enable() {
+  local d body
+  grep -qx 'RuntimeDirectory=hostpanel' "$HP_UNIT" || die "kurulu unit soket dizini oluşturmuyor"
+  d=$(dirname "$PANEL_SOCKET")
+  [[ -d $d && ! -L $d && $(stat -c %U:%G "$d") == hostpanel:www-data ]] || die "soket dizini beklenmeyen: ${d}"
+  [[ -S $PANEL_SOCKET && ! -L $PANEL_SOCKET ]] || die "panel soketi yok: ${PANEL_SOCKET}"
+  body=$(curl -fsS --max-time 5 --unix-socket "$PANEL_SOCKET" http://localhost/healthz 2>/dev/null || true)
+  [[ $body == "ok "* ]] || die "panel sokette yanıt vermiyor"
+  if panel_socket_mode; then
+    log "nginx zaten panel soketini kullanıyor"
+    return 0
+  fi
+  install -o root -g root -m 0644 /dev/null "$PANEL_SOCKET_MARKER"
+  [[ -f $HP_VHOST ]] || {
+    log "panel vhost yok; yalnızca işaret yazıldı"
+    return 0
+  }
+  if ! (panel_vhost_from_config); then
+    rm -f -- "$PANEL_SOCKET_MARKER"
+    die "nginx soket yapılandırmasını reddetti; TCP ile devam"
+  fi
+  log "nginx artık panelin Unix soketine bağlanıyor (${PANEL_SOCKET})"
 }
 
 refresh_vhost() {
@@ -393,6 +417,12 @@ case $action in
   apply)
     [[ $# -eq 1 ]] || die "kullanım: apply <vX.Y.Z>"
     apply "$1"
+    ;;
+  panel-socket)
+    [[ $# -eq 0 ]] || die "panel-socket argüman almaz"
+    exec 8>"$PANEL_DOMAIN_LOCK"
+    flock -w 60 8 || die "panel adresi değiştiriliyor; sonra tekrar deneyin"
+    panel_socket_enable
     ;;
   refresh-vhost)
     [[ $# -eq 0 ]] || die "refresh-vhost argüman almaz"

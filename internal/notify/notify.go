@@ -303,6 +303,13 @@ func (s *Service) Save(ctx context.Context, in Input) error {
 			return err
 		}
 		vals[setSMPass] = v
+	} else if store.GetSetting(ctx, s.DB, setSMHost, "") != in.SMTPHost ||
+		store.GetSetting(ctx, s.DB, setSMPort, "587") != strconv.Itoa(in.SMTPPort) ||
+		store.GetSetting(ctx, s.DB, setSMUser, "") != in.SMTPUser {
+		// The stored password was given for one server and account: it is
+		// never sent to another one (a retargeted host would receive it in
+		// AUTH). A new server or user needs the password typed again.
+		vals[setSMPass] = ""
 	}
 	for k, v := range vals {
 		if err := store.SetSetting(ctx, s.DB, k, v); err != nil {

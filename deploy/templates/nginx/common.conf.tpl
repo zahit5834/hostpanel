@@ -41,10 +41,17 @@ server {
 {{- end}}
 
 {{/* Mozilla "intermediate" profile. nginx 1.24 (Ubuntu 24.04) has no
-     "http2 on;" directive yet, hence "listen ... ssl http2". */}}
+     "http2 on;" directive yet, hence "listen ... ssl http2" there; 1.25.1+
+     (Ubuntu 26.04: 1.28) deprecates that form. */}}
 {{define "tls"}}
+{{- if .H2Directive}}
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+{{- else}}
     listen 443 ssl http2;
     listen [::]:443 ssl http2;
+{{- end}}
     ssl_certificate {{.TLS.Cert}};
     ssl_certificate_key {{.TLS.Key}};
     ssl_protocols TLSv1.2 TLSv1.3;

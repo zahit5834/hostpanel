@@ -251,8 +251,12 @@ func (s *Server) RuntimePatchCheck(ctx context.Context) {
 			if len(o.Sites) > 0 {
 				text += fmt.Sprintf(" Bu sürümü kullanan site: %d.", len(o.Sites))
 			}
-			s.Notify.Send(ctx, notify.Event{Kind: notify.KindUpdate, Key: "runtime:" + key,
-				Title: o.Name + " " + o.To + " yaması mevcut", Text: text})
+			title := o.Name + " " + o.To + " yaması mevcut"
+			if o.Distro {
+				title = o.Name + " " + o.From + " siteleri " + o.To + "'e taşınmalı"
+				text = fmt.Sprintf("Ubuntu sürümü değişti; PHP %s artık depoda yok. Altyapılar → Yama güncellemeleri'nden PHP %s kurulup siteler taşınabilir (önce yedek alın). Bu sürümü kullanan site: %d.", o.From, o.To, len(o.Sites))
+			}
+			s.Notify.Send(ctx, notify.Event{Kind: notify.KindUpdate, Key: "runtime:" + key, Title: title, Text: text})
 		}
 	}
 	// Remember only current offers (an old key would otherwise grow forever),

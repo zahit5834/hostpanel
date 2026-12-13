@@ -7,6 +7,8 @@ fail=0
 
 ok()  { if ( source ./lib.sh; set +e; "$@" ) >/dev/null 2>&1; then :; else echo "FAIL (should pass): $*"; fail=1; fi; }
 bad() { if ( source ./lib.sh; "$@" ) >/dev/null 2>&1; then echo "FAIL (should fail): $*"; fail=1; fi; }
+# HTTP/2 syntax of nginx 1.24 (Ubuntu 24.04) unless a test asks otherwise.
+export HP_NGINX_H2=0
 
 ok  validate_domain example.com
 ok  validate_domain www.sub-1.example.com.tr
@@ -328,6 +330,12 @@ for want in "listen 443 ssl http2;" "server_name panel.ornek.com;" "listen 8443 
 done
 [[ $(grep -c 'proxy_pass http://127.0.0.1:8090;' <<<"$v") == 4 && $(grep -c '^server {' <<<"$v") == 3 ]] ||
   { echo "FAIL domain+ip vhost block count"; fail=1; }
+# nginx >= 1.25.1 (Ubuntu 26.04): "http2 on;" instead of the deprecated listen parameter.
+v=$(HP_NGINX_H2=1 vhost domain panel.ornek.com 443 8443)
+[[ $v == *"listen 443 ssl;"* && $v == *"listen [::]:8443 ssl default_server;"* && $(grep -c '^    http2 on;$' <<<"$v") == 2 && $v != *"ssl http2"* ]] ||
+  { echo "FAIL h2 directive vhost"; fail=1; }
+h2v() { ( source ./lib.sh; NV=$1; nginx() { echo "nginx version: nginx/$NV" >&2; }; unset HP_NGINX_H2; nginx_h2_directive && echo y || echo n ); }
+[[ $(h2v 1.24.0)$(h2v 1.25.0)$(h2v 1.25.1)$(h2v 1.28.3)$(h2v 2.0.0) == nnyyy ]] || { echo "FAIL nginx_h2_directive version table"; fail=1; }
 [[ $(grep -c Strict-Transport <<<"$v") == 1 ]] || { echo "FAIL HSTS only on the domain block"; fail=1; }
 bad render_panel_vhost domain panel.ornek.com 443 443
 bad render_panel_vhost ip "" 8443 9443
@@ -701,6 +709,18 @@ done
   if (acme_state_edit "$st" add "$(acme_line ornek.com "$v1")") 2>/dev/null; then echo "FAIL acme state cap"; exit 1; fi
 ) || fail=1
 rm -rf "$za"
+
+# --- port rules for site processes (systemd with BPF, Ubuntu 26.04) ---
+tb=$(mktemp -d)
+printf 'listen: 127.0.0.1:8090\npanel_port: 443\npanel_ip_port: 9443\n' >"$tb/config.yaml"
+br() { ( source ./lib.sh; HP_CONFIG=$tb/config.yaml; SD=$1; systemctl() { printf 'systemd 259\n%s\n' "$SD"; }; shift; site_bind_rules "$@" ); }
+got=$(br "+PAM +BPF_FRAMEWORK" 5001 | tr '\n' ' ')
+[[ $got == "SocketBindAllow=tcp:5001 SocketBindDeny=tcp:5000-5999 SocketBindDeny=tcp:1433 SocketBindDeny=tcp:5432 SocketBindDeny=tcp:8090 SocketBindDeny=tcp:9443 SocketBindDeny=tcp:8443 " ]] ||
+  { echo "FAIL site_bind_rules bpf: $got"; fail=1; }
+got=$(br "+PAM +BPF_FRAMEWORK" 0 | head -n1)
+[[ $got == "SocketBindDeny=tcp:5000-5999" ]] || { echo "FAIL site_bind_rules php/cron: $got"; fail=1; }
+[[ -z $(br "+PAM -BPF_FRAMEWORK" 5001) ]] || { echo "FAIL site_bind_rules without BPF must print nothing"; fail=1; }
+rm -rf "$tb"
 
 if [[ $fail -eq 0 ]]; then echo "lib.sh: tüm testler geçti"; fi
 exit $fail

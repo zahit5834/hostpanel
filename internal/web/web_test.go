@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -80,6 +81,12 @@ func newTestServer(t *testing.T) (*httptest.Server, *Server) {
 	}
 	for _, p := range reg.All() {
 		p.Def().Versions.Available = "" // no network in tests
+	}
+	// PHP 8.3 is "installed": php-fpm8.3 in a stand-in for /usr/sbin.
+	if php, ok := reg.Get("php"); ok {
+		sbin := t.TempDir()
+		os.WriteFile(filepath.Join(sbin, "php-fpm8.3"), nil, 0o755)
+		php.Def().Versions.ListDir = sbin
 	}
 	svc := &sites.Service{Store: sites.NewStore(db), Box: box, Runner: runner, Probe: probe, Runtimes: reg, Jobs: jm,
 		Activity: act, Log: log, ScriptsDir: cfg.ScriptsDir, TemplatesDir: cfg.TemplatesDir,
@@ -194,9 +201,6 @@ type fakeProbe struct{}
 func (fakeProbe) Run(ctx context.Context, c exec.Cmd) (exec.Result, error) {
 	if strings.HasSuffix(c.Name, "dotnet") && len(c.Args) == 1 && c.Args[0] == "--list-sdks" {
 		return exec.Result{Stdout: "10.0.403 [/usr/share/dotnet/sdk]\n"}, nil
-	}
-	if strings.HasSuffix(c.Name, "php-fpm8.3") {
-		return exec.Result{Stdout: "PHP 8.3.6 (fpm-fcgi) (built: Jul 14 2025 18:30:55)\n"}, nil
 	}
 	if strings.HasSuffix(c.Name, "dotnet") {
 		return exec.Result{Stdout: "Microsoft.AspNetCore.App 10.0.14 [/usr/share/dotnet/shared/Microsoft.AspNetCore.App]\n"}, nil

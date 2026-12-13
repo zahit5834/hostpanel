@@ -552,8 +552,12 @@ func (s *Service) create(ctx context.Context, l *jobs.Log, site sites.Site, b Ba
 		if env, err = s.Sites.Store.EnvSealed(ctx, site.ID); err != nil {
 			return 0, err
 		}
+		if env, err = s.bindEnv(site.Domain, env); err != nil {
+			return 0, err
+		}
 	}
 	cfg := ConfigFor(site, active, env, cfgDBs)
+	cfg.EnvBound = env != nil
 	cfg.Crons, cfg.Git = s.configExtras(ctx, site.ID)
 	if !b.Has(CompConfig) {
 		cfg = SiteConfig{Version: 1, CreatedAt: cfg.CreatedAt, Domain: site.Domain, ShortName: site.ShortName,
@@ -1170,16 +1174,45 @@ func (s *Service) readConfig(ctx context.Context, l *jobs.Log, b Backup) (SiteCo
 			return SiteConfig{}, errors.New("[DRY-RUN] kaynak site yok, config.json okunamadı")
 		}
 		env, _ := s.Sites.Store.EnvSealed(ctx, src.ID)
+		env, err = s.bindEnv(src.Domain, env)
+		if err != nil {
+			return SiteConfig{}, err
+		}
 		dbs := s.siteDBs(ctx, src.ID)
 		l.Printf("[DRY-RUN] config.json yerine kaynak sitenin güncel ayarları kullanılıyor")
 		cfg := ConfigFor(src, s.Sites.Store.ActiveRelease(ctx, src.ID), env, dbs)
+		cfg.EnvBound = true
 		cfg.Crons, cfg.Git = s.configExtras(ctx, src.ID)
 		return cfg, nil
 	}
 	if res.Truncated {
 		return SiteConfig{}, errors.New("config.json çok büyük")
 	}
-	return ParseConfig([]byte(res.Stdout))
+	cfg, err := ParseConfig([]byte(res.Stdout))
+	if err == nil && cfg.Domain != b.Domain {
+		// A backup's config.json describes the site whose directory it is in.
+		return SiteConfig{}, fmt.Errorf("config.json başka bir siteye ait (%s), bu yedek %s için", cfg.Domain, b.Domain)
+	}
+	return cfg, err
+}
+
+// bindEnv re-seals a site's env values (sealed in the DB without associated
+// data) for config.json, bound to the domain and key (EnvAAD).
+func (s *Service) bindEnv(domain string, sealed map[string]string) (map[string]string, error) {
+	if sealed == nil {
+		return nil, nil
+	}
+	out := make(map[string]string, len(sealed))
+	for k, v := range sealed {
+		plain, err := s.Box.Open(v)
+		if err != nil {
+			return nil, fmt.Errorf("ortam değişkeni %s açılamadı: %w", k, err)
+		}
+		if out[k], err = s.Box.SealAAD(plain, EnvAAD(domain, k)); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (s *Service) jobRestore(ctx context.Context, l *jobs.Log, p map[string]any) error {
@@ -1347,13 +1380,22 @@ func (s *Service) restoreConfig(ctx context.Context, l *jobs.Log, cfg SiteConfig
 	if cfg.EnvSealed == nil {
 		return nil
 	}
+	if !cfg.EnvBound {
+		l.Printf("Uyarı: eski biçimli yedek (ortam değişkenleri siteye bağlı mühürlenmemiş); yalnızca güvendiğiniz yedekleri geri yükleyin")
+	}
 	env := make(map[string]string, len(cfg.EnvSealed))
 	for k, v := range cfg.EnvSealed {
-		plain, err := s.Box.OpenString(v)
-		if err != nil {
-			return errors.New("ortam değişkenleri açılamadı: yedek başka bir panelin master.key'i ile mühürlenmiş (aynı master.key'i kullanın ya da değişkenleri Taşıma sekmesinden girin)")
+		var plain []byte
+		var err error
+		if cfg.EnvBound {
+			plain, err = s.Box.OpenAAD(v, EnvAAD(cfg.Domain, k))
+		} else {
+			plain, err = s.Box.Open(v)
 		}
-		env[k] = plain
+		if err != nil {
+			return errors.New("ortam değişkenleri açılamadı: yedek başka bir panelin master.key'i ile mühürlenmiş ya da başka bir siteye ait (aynı master.key'i kullanın ya da değişkenleri Taşıma sekmesinden girin)")
+		}
+		env[k] = string(plain)
 	}
 	target, _ = s.Sites.Store.Get(ctx, target.ID)
 	if _, err := s.Sites.SaveEnv(ctx, target, env); err != nil {

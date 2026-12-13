@@ -80,6 +80,11 @@ func (s *Server) withClientIP(next http.Handler) http.Handler {
 		if err != nil {
 			host = r.RemoteAddr
 		}
+		if viaUnix(r) {
+			// Only nginx (www-data) can reach the socket: it stands for the
+			// local proxy exactly like a 127.0.0.1 connection did.
+			host = "127.0.0.1"
+		}
 		if s.Cfg.TrustProxy && (host == "127.0.0.1" || host == "::1") {
 			if xr := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(xr) != nil {
 				host = xr
